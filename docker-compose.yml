@@ -1,0 +1,24 @@
+version: '3.8'
+
+services:
+  mysql:
+    image: mysql:8
+    environment:
+      MYSQL_ROOT_PASSWORD: password
+      MYSQL_DATABASE: smart_home
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+  emqx:
+    image: emqx/emqx:latest
+    ports:
+      - "1883:1883"   # MQTT
+      - "8083:8083"   # WebSocket
+      - "18083:18083" # Dashboard
+    environment:
+      EMQX_ALLOW_ANONYMOUS: "true"
+
+volumes:
+  mysql_data:

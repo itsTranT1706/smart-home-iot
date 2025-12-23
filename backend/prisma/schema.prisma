@@ -1,0 +1,66 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  USER
+}
+
+enum AlertType {
+  fire
+  gas
+  door
+}
+
+enum AlertLevel {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum Platform {
+  web
+  android
+}
+
+model User {
+  id           Int         @id @default(autoincrement())
+  username     String      @unique
+  passwordHash String
+  role         Role        @default(USER)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  alerts       Alert[]     @relation("AcknowledgedAlerts")
+  pushTokens   PushToken[]
+}
+
+model Alert {
+  id             Int        @id @default(autoincrement())
+  type           AlertType
+  level          AlertLevel
+  message        String
+  createdAt      DateTime   @default(now())
+  acknowledgedBy User?      @relation("AcknowledgedAlerts", fields: [acknowledgedById], references: [id])
+  acknowledgedById Int?
+}
+
+model AccessLog {
+  id        Int      @id @default(autoincrement())
+  eventType String
+  actor     String
+  timestamp DateTime @default(now())
+}
+
+model PushToken {
+  id       Int      @id @default(autoincrement())
+  userId   Int
+  token    String   @unique
+  platform Platform
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}

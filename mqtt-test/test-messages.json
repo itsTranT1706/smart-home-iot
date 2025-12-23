@@ -1,0 +1,109 @@
+{
+  "description": "MQTTX test messages - Import this file or copy payloads manually",
+  
+  "device_states": {
+    "fan_on": {
+      "topic": "home/fan/state",
+      "payload": {"status": "on", "online": true}
+    },
+    "fan_off": {
+      "topic": "home/fan/state",
+      "payload": {"status": "off", "online": true}
+    },
+    "pump_on": {
+      "topic": "home/pump/state",
+      "payload": {"status": "on", "online": true}
+    },
+    "pump_off": {
+      "topic": "home/pump/state",
+      "payload": {"status": "off", "online": true}
+    },
+    "door_open": {
+      "topic": "home/door/state",
+      "payload": {"status": "open", "abnormal": false, "online": true}
+    },
+    "door_closed": {
+      "topic": "home/door/state",
+      "payload": {"status": "closed", "abnormal": false, "online": true}
+    },
+    "door_abnormal": {
+      "topic": "home/door/state",
+      "payload": {"status": "open", "abnormal": true, "online": true}
+    },
+    "lights_all_on": {
+      "topic": "home/light/state",
+      "payload": {"living": "on", "outside": "auto", "bedroom": "on", "bedroomColor": 7, "online": true}
+    },
+    "lights_all_off": {
+      "topic": "home/light/state",
+      "payload": {"living": "off", "outside": "off", "bedroom": "off", "bedroomColor": 0, "online": true}
+    },
+    "alert_active": {
+      "topic": "home/alert/state",
+      "payload": {"active": true, "online": true}
+    },
+    "alert_inactive": {
+      "topic": "home/alert/state",
+      "payload": {"active": false, "online": true}
+    }
+  },
+
+  "sensors": {
+    "gas_normal": {
+      "topic": "home/sensor/gas",
+      "payload": {"level": 500, "threshold": 2000}
+    },
+    "gas_warning": {
+      "topic": "home/sensor/gas",
+      "payload": {"level": 1500, "threshold": 2000}
+    },
+    "gas_danger": {
+      "topic": "home/sensor/gas",
+      "payload": {"level": 2500, "threshold": 2000}
+    },
+    "fire_safe": {
+      "topic": "home/sensor/fire",
+      "payload": {"detected": false, "value": 800, "location": "main_room"}
+    },
+    "fire_detected": {
+      "topic": "home/sensor/fire",
+      "payload": {"detected": true, "value": 200, "location": "main_room"}
+    },
+    "light_bright": {
+      "topic": "home/sensor/light",
+      "payload": {"bright": true}
+    },
+    "light_dark": {
+      "topic": "home/sensor/light",
+      "payload": {"bright": false}
+    },
+    "rain_no": {
+      "topic": "home/sensor/rain",
+      "payload": {"raining": false}
+    },
+    "rain_yes": {
+      "topic": "home/sensor/rain",
+      "payload": {"raining": true}
+    }
+  },
+
+  "alerts": {
+    "fire_alert": {
+      "topic": "home/alert",
+      "payload": {"type": "fire", "level": "CRITICAL", "message": "Phát hiện cháy tại phòng khách!"}
+    },
+    "gas_alert": {
+      "topic": "home/alert",
+      "payload": {"type": "gas", "level": "WARNING", "message": "Nồng độ gas cao: 1800 ppm"}
+    },
+    "door_alert": {
+      "topic": "home/alert",
+      "payload": {"type": "door", "level": "WARNING", "message": "Phát hiện truy cập bất thường!"}
+    }
+  },
+
+  "heartbeat": {
+    "topic": "home/device/heartbeat",
+    "payload": {"deviceId": "esp32_smarthome", "uptime": 3600}
+  }
+}

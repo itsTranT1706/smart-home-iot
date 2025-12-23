@@ -1,0 +1,13 @@
+{
+  "name": "mqtt-test",
+  "version": "1.0.0",
+  "description": "ESP32 MQTT Simulator for testing",
+  "main": "simulator.js",
+  "scripts": {
+    "start": "node simulator.js",
+    "sim": "node simulator.js"
+  },
+  "dependencies": {
+    "mqtt": "^5.3.0"
+  }
+}
