@@ -55,4 +55,46 @@ async function deleteUser(userId) {
   return prisma.user.delete({ where: { id: userId } });
 }
 
-module.exports = { register, login, getUsers, updateUserRole, deleteUser };
+async function changePassword(userId, { currentPassword, newPassword }) {
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user) throw new Error('Người dùng không tồn tại');
+
+  const valid = await bcrypt.compare(currentPassword, user.passwordHash);
+  if (!valid) throw new Error('Mật khẩu hiện tại không đúng');
+
+  const passwordHash = await bcrypt.hash(newPassword, 10);
+  
+  await prisma.user.update({
+    where: { id: userId },
+    data: { passwordHash }
+  });
+
+  return { message: 'Đã đổi mật khẩu thành công' };
+}
+
+async function updateProfile(userId, { username }) {
+  // Check if username is taken by another user
+  if (username) {
+    const existing = await prisma.user.findFirst({
+      where: { username, NOT: { id: userId } }
+    });
+    if (existing) throw new Error('Tên đăng nhập đã được sử dụng');
+  }
+
+  const user = await prisma.user.update({
+    where: { id: userId },
+    data: { username },
+    select: { id: true, username: true, role: true }
+  });
+
+  return user;
+}
+
+async function getUserById(userId) {
+  return prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, username: true, role: true, createdAt: true }
+  });
+}
+
+module.exports = { register, login, getUsers, updateUserRole, deleteUser, changePassword, updateProfile, getUserById };

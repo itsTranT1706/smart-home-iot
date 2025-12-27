@@ -6,7 +6,9 @@ const mqttService = require('./services/mqtt.service');
 const authRoutes = require('./routes/auth.routes');
 const alertRoutes = require('./routes/alert.routes');
 const pushTokenRoutes = require('./routes/pushToken.routes');
+const pushRoutes = require('./routes/push.routes');
 const accessLogRoutes = require('./routes/accessLog.routes');
+const doorRoutes = require('./routes/door.routes');
 
 const app = express();
 const prisma = new PrismaClient();
@@ -18,7 +20,9 @@ app.use(express.json());
 app.use('/api/auth', authRoutes);
 app.use('/api/alerts', alertRoutes);
 app.use('/api/push-tokens', pushTokenRoutes);
+app.use('/api/push', pushRoutes);
 app.use('/api/access-logs', accessLogRoutes);
+app.use('/api/doors', doorRoutes);
 
 // Health check
 app.get('/health', (req, res) => res.json({ status: 'ok' }));

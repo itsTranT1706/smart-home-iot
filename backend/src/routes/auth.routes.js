@@ -26,6 +26,42 @@ router.get('/me', authenticate, (req, res) => {
   res.json({ id: req.user.id, username: req.user.username, role: req.user.role });
 });
 
+// Change password (authenticated user)
+router.patch('/password', authenticate, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ error: 'Cần nhập mật khẩu hiện tại và mật khẩu mới' });
+    }
+    
+    if (newPassword.length < 4) {
+      return res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 4 ký tự' });
+    }
+    
+    const result = await authService.changePassword(req.user.id, { currentPassword, newPassword });
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Update profile (authenticated user)
+router.patch('/profile', authenticate, async (req, res) => {
+  try {
+    const { username } = req.body;
+    
+    if (!username || username.length < 3) {
+      return res.status(400).json({ error: 'Tên đăng nhập phải có ít nhất 3 ký tự' });
+    }
+    
+    const user = await authService.updateProfile(req.user.id, { username });
+    res.json(user);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
 router.get('/users', authenticate, authorize('ADMIN'), async (req, res) => {
   try {
     const users = await authService.getUsers();

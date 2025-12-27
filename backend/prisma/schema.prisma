@@ -29,6 +29,11 @@ enum Platform {
   android
 }
 
+enum RfidCardStatus {
+  ACTIVE
+  REVOKED
+}
+
 model User {
   id           Int         @id @default(autoincrement())
   username     String      @unique
@@ -38,6 +43,8 @@ model User {
   updatedAt    DateTime    @updatedAt
   alerts       Alert[]     @relation("AcknowledgedAlerts")
   pushTokens   PushToken[]
+  rfidCard     RfidCard?   // One user can have one RFID card (1:1)
+  accessLogs   DoorAccessLog[]
 }
 
 model Alert {
@@ -63,4 +70,49 @@ model PushToken {
   token    String   @unique
   platform Platform
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ==================== Door Access Models ====================
+
+// Single door system - only one door record
+model Door {
+  id          String       @id @default(uuid())
+  name        String       @default("Main Door")
+  location    String?
+  pinHash     String       // SHA-256 hash of PIN
+  isOnline    Boolean      @default(false)
+  lastSeen    DateTime?
+  enrollmentMode Boolean   @default(false)  // Whether ESP32 is in enrollment mode
+  enrollmentUserId Int?    // User ID for pending enrollment
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  rfidCards   RfidCard[]
+  accessLogs  DoorAccessLog[]
+}
+
+// RFID card linked to user (1 user : 1 card, strict)
+model RfidCard {
+  id        Int            @id @default(autoincrement())
+  doorId    String
+  userId    Int            @unique  // One card per user (strict 1:1)
+  uid       String         @unique  // Original UID (for display)
+  uidHash   String         @unique  // SHA-256 hash (for auth)
+  status    RfidCardStatus @default(ACTIVE)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  door      Door           @relation(fields: [doorId], references: [id], onDelete: Cascade)
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// Access log with user reference
+model DoorAccessLog {
+  id        Int      @id @default(autoincrement())
+  doorId    String
+  userId    Int?     // User who attempted access (null if unknown card)
+  event     String   // access_granted, access_denied, alarm_triggered, enrollment_success, enrollment_failed
+  rfidUid   String?  // For display/debugging
+  method    String?  // rfid, pin, rfid_pin, invalid_rfid, invalid_pin, enrollment
+  timestamp DateTime @default(now())
+  door      Door     @relation(fields: [doorId], references: [id], onDelete: Cascade)
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
 }

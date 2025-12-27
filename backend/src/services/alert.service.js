@@ -1,10 +1,33 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 
+// MQTT service will be injected to avoid circular dependency
+let mqttPublish = null;
+
+function setMqttPublish(publishFn) {
+  mqttPublish = publishFn;
+}
+
 async function createAlert({ type, level, message }) {
-  return prisma.alert.create({
-    data: { type, level, message }
+  const alert = await prisma.alert.create({
+    data: { type, level, message },
+    include: { acknowledgedBy: { select: { id: true, username: true } } }
   });
+
+  // Publish new alert to MQTT for real-time updates
+  if (mqttPublish) {
+    mqttPublish('home/alert/new', {
+      id: alert.id,
+      type: alert.type,
+      level: alert.level,
+      message: alert.message,
+      createdAt: alert.createdAt.toISOString(),
+      acknowledgedBy: null
+    });
+    console.log('📢 Alert published to MQTT:', alert.message);
+  }
+
+  return alert;
 }
 
 async function getAlerts({ page = 1, limit = 20, type, level }) {
@@ -52,4 +75,4 @@ async function getAccessLogs({ page = 1, limit = 20 }) {
   return { logs, total, page, totalPages: Math.ceil(total / limit) };
 }
 
-module.exports = { createAlert, getAlerts, acknowledgeAlert, createAccessLog, getAccessLogs };
+module.exports = { createAlert, getAlerts, acknowledgeAlert, createAccessLog, getAccessLogs, setMqttPublish };
