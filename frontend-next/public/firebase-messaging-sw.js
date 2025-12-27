@@ -2,14 +2,7 @@
 importScripts('https://www.gstatic.com/firebasejs/9.0.0/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/9.0.0/firebase-messaging-compat.js');
 
-firebase.initializeApp({
-  apiKey: "AIzaSyCcpwlH9LumJuIWRGEEKg8vmILVhm9D8h8",
-  authDomain: "smarthome-babad.firebaseapp.com",
-  projectId: "smarthome-babad",
-  storageBucket: "smarthome-babad.firebasestorage.app",
-  messagingSenderId: "633175270592",
-  appId: "1:633175270592:web:8a4050204512b5bce9b925"
-});
+
 
 const messaging = firebase.messaging();
 
