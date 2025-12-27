@@ -13,6 +13,7 @@ interface AuthContextType {
   register: (username: string, password: string) => Promise<void>;
   logout: () => void;
   can: (permission: Permission) => boolean;
+  updateUser: (updates: Partial<User>) => void;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -48,6 +49,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
+  const updateUser = useCallback((updates: Partial<User>) => {
+    setUser(prev => prev ? { ...prev, ...updates } : null);
+  }, []);
+
   const can = useCallback((permission: Permission) => {
     return hasPermission(user?.role, permission);
   }, [user?.role]);
@@ -61,6 +66,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       register,
       logout,
       can,
+      updateUser,
     }}>
       {children}
     </AuthContext.Provider>

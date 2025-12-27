@@ -1,18 +1,15 @@
 'use client';
 
-import { Flame, Wind, Sun, Moon, CloudRain, CloudSun, Activity } from 'lucide-react';
+import { Flame, Wind, Sun, Moon, CloudRain, CloudSun, Activity, Shirt } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { SensorData } from '@/types';
+import { SensorData, DeviceState, DeviceId } from '@/types';
 
 interface SensorPanelProps {
   sensors: SensorData;
+  devices?: Record<DeviceId, DeviceState>;
 }
 
-/**
- * Sensor data display panel with lucide-react icons
- * Icons reflect sensor state with appropriate colors
- */
-export function SensorPanel({ sensors }: SensorPanelProps) {
+export function SensorPanel({ sensors, devices }: SensorPanelProps) {
   const gasLevel = sensors.gas?.level ?? 0;
   const gasThreshold = sensors.gas?.threshold ?? 2000;
   const gasPercent = Math.min((gasLevel / gasThreshold) * 100, 100);
@@ -20,128 +17,161 @@ export function SensorPanel({ sensors }: SensorPanelProps) {
   const isGasWarning = gasLevel > gasThreshold * 0.7;
 
   const fireDetected = sensors.fire?.detected ?? false;
-  const isBright = sensors.light?.bright ?? false;
+  
+  const dryerRackOpen = devices?.dryer_rack?.status === 'open';
+  
+  // Ambient light from sensor
+  const ambientBright = sensors.light?.bright ?? true;
+  
   const isRaining = sensors.rain?.raining ?? false;
 
   return (
-    <div className="rounded-2xl border bg-card p-6" role="region" aria-label="Cảm biến môi trường">
-      <div className="flex items-center gap-3 mb-5">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-muted">
-          <Activity className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
+    <div className="rounded-xl border bg-card p-4 sm:p-5">
+      {/* Header */}
+      <div className="flex items-center gap-2 mb-4">
+        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-muted">
+          <Activity className="h-4 w-4 text-muted-foreground" />
         </div>
-        <h2 className="text-lg font-semibold">Cảm biến môi trường</h2>
+        <h2 className="font-semibold">Cảm biến & Trạng thái</h2>
       </div>
       
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Gas sensor */}
+      {/* Sensors grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 sm:gap-3">
+        {/* Gas */}
         <div
           className={cn(
-            'rounded-xl p-4 transition-all duration-300',
-            isGasDanger && 'bg-danger/10 ring-2 ring-danger',
-            isGasWarning && !isGasDanger && 'bg-warning/10 ring-1 ring-warning',
+            'rounded-lg p-3 transition-all',
+            isGasDanger && 'bg-danger/10 ring-1 ring-danger',
+            isGasWarning && !isGasDanger && 'bg-warning/10',
             !isGasWarning && 'bg-muted/50'
           )}
-          role="status"
-          aria-label={`Nồng độ gas: ${gasLevel} ppm`}
         >
-          <div className="flex items-center gap-2 mb-2">
+          <div className="flex items-center gap-1.5 mb-1">
             <Wind 
               className={cn(
-                'h-5 w-5 transition-colors',
+                'h-4 w-4',
                 isGasDanger ? 'text-danger' : isGasWarning ? 'text-warning' : 'text-muted-foreground'
               )} 
-              aria-hidden="true"
             />
-            <span className="text-sm font-medium">Gas</span>
+            <span className="text-xs font-medium">Gas</span>
           </div>
-          <p className={cn('text-2xl font-bold', isGasDanger && 'text-danger', isGasWarning && !isGasDanger && 'text-warning')}>
-            {gasLevel} <span className="text-sm font-normal text-muted-foreground">ppm</span>
+          <p className={cn(
+            'text-lg sm:text-xl font-bold',
+            isGasDanger && 'text-danger',
+            isGasWarning && !isGasDanger && 'text-warning'
+          )}>
+            {gasLevel}
+            <span className="text-xs font-normal text-muted-foreground ml-0.5">ppm</span>
           </p>
-          <div className="mt-2 h-2 rounded-full bg-muted overflow-hidden">
+          <div className="mt-1.5 h-1.5 rounded-full bg-muted overflow-hidden">
             <div
               className={cn(
                 'h-full rounded-full transition-all duration-500',
                 gasPercent > 80 ? 'bg-danger' : gasPercent > 50 ? 'bg-warning' : 'bg-success'
               )}
               style={{ width: `${gasPercent}%` }}
-              role="progressbar"
-              aria-valuenow={gasLevel}
-              aria-valuemax={gasThreshold}
             />
           </div>
         </div>
 
-        {/* Fire sensor */}
+        {/* Fire */}
         <div
           className={cn(
-            'rounded-xl p-4 transition-all duration-300',
-            fireDetected ? 'bg-danger/10 ring-2 ring-danger animate-pulse' : 'bg-muted/50'
+            'rounded-lg p-3 transition-all',
+            fireDetected ? 'bg-danger/10 ring-1 ring-danger' : 'bg-muted/50'
           )}
-          role="status"
-          aria-label={fireDetected ? 'Phát hiện lửa!' : 'Không phát hiện lửa'}
         >
-          <div className="flex items-center gap-2 mb-2">
+          <div className="flex items-center gap-1.5 mb-1">
             <Flame 
               className={cn(
-                'h-5 w-5 transition-colors',
+                'h-4 w-4',
                 fireDetected ? 'text-danger animate-bounce' : 'text-muted-foreground'
               )} 
-              aria-hidden="true"
             />
-            <span className="text-sm font-medium">Lửa</span>
+            <span className="text-xs font-medium">Lửa</span>
           </div>
-          <p className={cn('text-lg font-bold', fireDetected && 'text-danger')}>
+          <p className={cn('text-sm sm:text-base font-bold', fireDetected && 'text-danger')}>
             {fireDetected ? 'PHÁT HIỆN!' : 'An toàn'}
           </p>
-          <p className="text-xs text-muted-foreground mt-1">
+          <p className="text-xs text-muted-foreground mt-0.5">
             Giá trị: {sensors.fire?.value ?? '--'}
           </p>
         </div>
 
-        {/* Light sensor */}
-        <div 
-          className="rounded-xl p-4 bg-muted/50"
-          role="status"
-          aria-label={isBright ? 'Trời sáng' : 'Trời tối'}
-        >
-          <div className="flex items-center gap-2 mb-2">
-            {isBright ? (
-              <Sun className="h-5 w-5 text-warning" aria-hidden="true" />
+        {/* Ambient Light Sensor */}
+        <div className={cn(
+          'rounded-lg p-3 transition-all bg-muted/50'
+        )}>
+          <div className="flex items-center gap-1.5 mb-1">
+            {ambientBright ? (
+              <Sun className="h-4 w-4 text-warning" />
             ) : (
-              <Moon className="h-5 w-5 text-primary" aria-hidden="true" />
+              <Moon className="h-4 w-4 text-primary" />
             )}
-            <span className="text-sm font-medium">Ánh sáng</span>
+            <span className="text-xs font-medium">Ánh sáng</span>
           </div>
-          <p className="text-lg font-bold">
-            {isBright ? 'Sáng' : 'Tối'}
+          <p className="text-sm sm:text-base font-bold">
+            {ambientBright ? 'Sáng' : 'Tối'}
           </p>
-          <p className="text-xs text-muted-foreground mt-1">
-            Đèn ngoài: {isBright ? 'Tự động tắt' : 'Tự động bật'}
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Cảm biến môi trường
           </p>
         </div>
 
-        {/* Rain sensor */}
+        {/* Rain */}
         <div
           className={cn(
-            'rounded-xl p-4 transition-all duration-300',
-            isRaining ? 'bg-primary/10' : 'bg-muted/50'
+            'rounded-lg p-3 transition-all',
+            isRaining ? 'bg-primary/10 ring-1 ring-primary' : 'bg-muted/50'
           )}
-          role="status"
-          aria-label={isRaining ? 'Đang mưa' : 'Trời khô'}
         >
-          <div className="flex items-center gap-2 mb-2">
+          <div className="flex items-center gap-1.5 mb-1">
             {isRaining ? (
-              <CloudRain className="h-5 w-5 text-primary" aria-hidden="true" />
+              <CloudRain className="h-4 w-4 text-primary" />
             ) : (
-              <CloudSun className="h-5 w-5 text-warning" aria-hidden="true" />
+              <CloudSun className="h-4 w-4 text-warning" />
             )}
-            <span className="text-sm font-medium">Mưa</span>
+            <span className="text-xs font-medium">Thời tiết</span>
           </div>
-          <p className="text-lg font-bold">
-            {isRaining ? 'Đang mưa' : 'Khô ráo'}
+          <p className={cn(
+            'text-sm sm:text-base font-bold',
+            isRaining && 'text-primary'
+          )}>
+            {isRaining ? 'Có mưa' : 'Khô ráo'}
           </p>
-          <p className="text-xs text-muted-foreground mt-1">
-            Giàn phơi: {isRaining ? 'Đã thu vào' : 'Đã mở ra'}
+          <p className="text-xs text-muted-foreground mt-0.5">
+            {isRaining ? 'Nên thu đồ' : 'Phơi được'}
+          </p>
+        </div>
+
+        {/* Dryer Rack Status */}
+        <div
+          className={cn(
+            'rounded-lg p-3 transition-all',
+            dryerRackOpen ? 'bg-success/10' : 'bg-muted/50',
+            dryerRackOpen && isRaining && 'bg-warning/10 ring-1 ring-warning'
+          )}
+        >
+          <div className="flex items-center gap-1.5 mb-1">
+            <Shirt 
+              className={cn(
+                'h-4 w-4',
+                dryerRackOpen && isRaining ? 'text-warning' : dryerRackOpen ? 'text-success' : 'text-muted-foreground'
+              )} 
+            />
+            <span className="text-xs font-medium">Giàn phơi</span>
+          </div>
+          <p className={cn(
+            'text-sm sm:text-base font-bold',
+            dryerRackOpen && isRaining ? 'text-warning' : dryerRackOpen && 'text-success'
+          )}>
+            {dryerRackOpen ? 'Đang mở' : 'Đã thu'}
+          </p>
+          <p className={cn(
+            'text-xs mt-0.5',
+            dryerRackOpen && isRaining ? 'text-warning font-medium' : 'text-muted-foreground'
+          )}>
+            {dryerRackOpen && isRaining ? '⚠️ Có mưa!' : dryerRackOpen ? 'Đang phơi' : 'Sẵn sàng'}
           </p>
         </div>
       </div>

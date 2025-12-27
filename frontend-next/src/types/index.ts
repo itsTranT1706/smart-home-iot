@@ -11,10 +11,10 @@ export type DeviceId =
   | 'pump' 
   | 'alarm' 
   | 'warning_light'
-  | 'light_bedroom' 
+  | 'neo_bedroom'
   | 'light_living' 
   | 'light_outdoor'
-  | 'neo_bedroom';
+  | 'dryer_rack';
 
 export type DeviceStatus = 'on' | 'off' | 'open' | 'closed' | 'unknown';
 
@@ -22,6 +22,8 @@ export interface DeviceState {
   status: DeviceStatus;
   online: boolean;
   lastUpdated?: number;
+  color?: string; // RGB hex color for NeoPixel
+  mode?: string; // For outdoor light: 'auto' | 'off'
 }
 
 export interface DeviceConfig {
@@ -39,6 +41,7 @@ export interface SensorData {
   fire?: { detected: boolean; value: number };
   light?: { bright: boolean };
   rain?: { raining: boolean };
+  dryer?: { out: boolean };
 }
 
 export interface Alert {
@@ -47,6 +50,7 @@ export interface Alert {
   level: 'INFO' | 'WARNING' | 'CRITICAL';
   message: string;
   createdAt: string;
+  acknowledgedBy?: { id: number; username: string } | null;
 }
 
 export type Permission = 
@@ -54,11 +58,13 @@ export type Permission =
   | 'emergency:control'
   | 'security:view'
   | 'security:manage'
+  | 'users:manage'
   | 'alerts:view';
 
-export interface ConfirmAction {
-  deviceId: DeviceId;
-  deviceName: string;
-  action: 'on' | 'off';
-  onConfirm: () => void;
+export interface DoorHistoryLog {
+  id: number;
+  event: 'door_opened' | 'door_closed' | 'access_granted';
+  method: string | null;
+  timestamp: string;
+  user: { id: number; username: string } | null;
 }

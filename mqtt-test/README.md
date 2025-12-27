@@ -76,10 +76,55 @@ Copy these JSON payloads to publish in MQTTX:
 ### Light State (All lights)
 **Topic:** `home/light/state`
 ```json
-{"living": "on", "outside": "auto", "bedroom": "on", "bedroomColor": 7, "online": true}
+{"living": "on", "outside": "auto", "bedroom": "on", "neopixel": "on", "neopixelColor": "#FFFFFF", "bedroomColor": 7, "online": true}
 ```
 ```json
-{"living": "off", "outside": "off", "bedroom": "off", "bedroomColor": 0, "online": true}
+{"living": "off", "outside": "off", "bedroom": "off", "neopixel": "off", "neopixelColor": "", "bedroomColor": 0, "online": true}
+```
+
+---
+
+### NeoPixel RGB Control
+**Topic:** `home/light/state`
+
+Red:
+```json
+{"living": "off", "outside": "off", "bedroom": "off", "neopixel": "on", "neopixelColor": "#FF0000", "bedroomColor": 1, "online": true}
+```
+
+Green:
+```json
+{"living": "off", "outside": "off", "bedroom": "off", "neopixel": "on", "neopixelColor": "#00FF00", "bedroomColor": 2, "online": true}
+```
+
+Blue:
+```json
+{"living": "off", "outside": "off", "bedroom": "off", "neopixel": "on", "neopixelColor": "#0000FF", "bedroomColor": 3, "online": true}
+```
+
+Custom color (any hex):
+```json
+{"living": "off", "outside": "off", "bedroom": "off", "neopixel": "on", "neopixelColor": "#FF6B00", "bedroomColor": 7, "online": true}
+```
+
+---
+
+### Light Control Commands (from Web to ESP32)
+**Topic:** `home/light/control`
+
+Standard bedroom light:
+```json
+{"action": "on", "device": "bedroom"}
+```
+
+NeoPixel with color:
+```json
+{"action": "on", "device": "neopixel", "color": "#FF0000"}
+```
+
+NeoPixel off:
+```json
+{"action": "off", "device": "neopixel"}
 ```
 
 ---

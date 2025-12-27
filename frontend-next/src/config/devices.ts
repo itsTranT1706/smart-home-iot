@@ -4,9 +4,10 @@ import {
   AlertCircle, 
   Fan, 
   Droplets, 
-  Lightbulb, 
-  Cpu, 
+  Palette, 
+  Lightbulb,
   Sun,
+  Shirt,
   LucideIcon 
 } from 'lucide-react';
 
@@ -16,10 +17,10 @@ export const DEVICE_ICONS: Record<DeviceId, LucideIcon> = {
   warning_light: AlertCircle,
   fan: Fan,
   pump: Droplets,
-  light_bedroom: Lightbulb,
-  neo_bedroom: Cpu,
+  neo_bedroom: Palette,
   light_living: Lightbulb,
   light_outdoor: Sun,
+  dryer_rack: Shirt,
 };
 
 // Device configuration - centralized device definitions
@@ -62,19 +63,11 @@ export const DEVICES: DeviceConfig[] = [
     controlTopic: 'home/pump/control',
   },
 
-  // Bedroom devices
-  {
-    id: 'light_bedroom',
-    name: 'Bedroom Light',
-    nameVi: 'Đèn phòng ngủ',
-    room: 'bedroom',
-    mqttTopic: 'home/light/state',
-    controlTopic: 'home/light/control',
-  },
+  // Bedroom devices - Only NeoPixel LED
   {
     id: 'neo_bedroom',
     name: 'NeoPixel LED',
-    nameVi: 'Đèn LED NeoPixel',
+    nameVi: 'Đèn LED RGB',
     room: 'bedroom',
     mqttTopic: 'home/light/state',
     controlTopic: 'home/light/control',
@@ -98,6 +91,14 @@ export const DEVICES: DeviceConfig[] = [
     room: 'outdoor',
     mqttTopic: 'home/light/state',
     controlTopic: 'home/light/control',
+  },
+  {
+    id: 'dryer_rack',
+    name: 'Dryer Rack',
+    nameVi: 'Giàn phơi',
+    room: 'outdoor',
+    mqttTopic: 'home/dryer/state',
+    controlTopic: 'home/dryer/control',
   },
 ];
 

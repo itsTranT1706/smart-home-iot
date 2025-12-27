@@ -32,11 +32,31 @@
     },
     "lights_all_on": {
       "topic": "home/light/state",
-      "payload": {"living": "on", "outside": "auto", "bedroom": "on", "bedroomColor": 7, "online": true}
+      "payload": {"living": "on", "outside": "auto", "neopixel": "on", "neopixelColor": "#FFFFFF", "bedroomColor": 7, "online": true}
     },
     "lights_all_off": {
       "topic": "home/light/state",
-      "payload": {"living": "off", "outside": "off", "bedroom": "off", "bedroomColor": 0, "online": true}
+      "payload": {"living": "off", "outside": "off", "neopixel": "off", "neopixelColor": "", "bedroomColor": 0, "online": true}
+    },
+    "neopixel_red": {
+      "topic": "home/light/state",
+      "payload": {"living": "off", "outside": "off", "neopixel": "on", "neopixelColor": "#FF0000", "bedroomColor": 1, "online": true}
+    },
+    "neopixel_green": {
+      "topic": "home/light/state",
+      "payload": {"living": "off", "outside": "off", "neopixel": "on", "neopixelColor": "#00FF00", "bedroomColor": 2, "online": true}
+    },
+    "neopixel_blue": {
+      "topic": "home/light/state",
+      "payload": {"living": "off", "outside": "off", "neopixel": "on", "neopixelColor": "#0000FF", "bedroomColor": 3, "online": true}
+    },
+    "dryer_out": {
+      "topic": "home/dryer/state",
+      "payload": {"out": true, "online": true}
+    },
+    "dryer_in": {
+      "topic": "home/dryer/state",
+      "payload": {"out": false, "online": true}
     },
     "alert_active": {
       "topic": "home/alert/state",

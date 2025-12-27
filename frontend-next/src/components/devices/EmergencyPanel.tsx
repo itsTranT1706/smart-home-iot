@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { AlertTriangle, Power, Wifi, WifiOff } from 'lucide-react';
+import { AlertTriangle, Wifi, WifiOff } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { DeviceState, DeviceId } from '@/types';
 import { DEVICE_ICONS, getEmergencyDevices } from '@/config/devices';
@@ -12,10 +12,6 @@ interface EmergencyPanelProps {
   onControl: (deviceId: DeviceId, action: 'on' | 'off', topic: string) => void;
 }
 
-/**
- * Emergency devices panel with lucide-react icons
- * Large buttons, high contrast, state-based icon colors
- */
 export function EmergencyPanel({ devices, onControl }: EmergencyPanelProps) {
   const [confirmState, setConfirmState] = useState<{
     deviceId: DeviceId;
@@ -38,11 +34,22 @@ export function EmergencyPanel({ devices, onControl }: EmergencyPanelProps) {
 
   const handleConfirm = () => {
     if (confirmState) {
-      onControl(confirmState.deviceId, confirmState.action, confirmState.topic);
+      const { deviceId, action, topic } = confirmState;
+      
+      // Special handling for alarm: when turning ON, also turn OFF fan and pump
+      if ((deviceId === 'alarm' || deviceId === 'warning_light') && action === 'on') {
+        // Turn on the alarm/warning light
+        onControl(deviceId, action, topic);
+        // Explicitly turn OFF fan and pump for safety
+        onControl('fan', 'off', 'home/fan/control');
+        onControl('pump', 'off', 'home/pump/control');
+      } else {
+        // Normal control for other devices or turning off
+        onControl(deviceId, action, topic);
+      }
     }
   };
 
-  // Check if any emergency device is active
   const hasActiveEmergency = emergencyDevices.some(
     d => devices[d.id]?.status === 'on'
   );
@@ -51,45 +58,30 @@ export function EmergencyPanel({ devices, onControl }: EmergencyPanelProps) {
     <>
       <div
         className={cn(
-          'rounded-2xl border-2 p-6 transition-all duration-300',
+          'rounded-xl border-2 p-4 sm:p-5 transition-all',
           hasActiveEmergency
             ? 'border-danger bg-danger/5'
             : 'border-warning/50 bg-warning/5'
         )}
-        role="region"
-        aria-label="Thiết bị khẩn cấp"
       >
-        {/* Header */}
-        <div className="flex items-center gap-3 mb-6">
-          <div
+        {/* Header - Compact */}
+        <div className="flex items-center gap-2 mb-4">
+          <AlertTriangle
             className={cn(
-              'flex h-12 w-12 items-center justify-center rounded-xl transition-colors',
-              hasActiveEmergency ? 'bg-danger/20' : 'bg-warning/20'
+              'h-5 w-5',
+              hasActiveEmergency ? 'text-danger animate-pulse' : 'text-warning'
             )}
-          >
-            <AlertTriangle
-              className={cn(
-                'h-6 w-6',
-                hasActiveEmergency ? 'text-danger animate-pulse' : 'text-warning'
-              )}
-              aria-hidden="true"
-            />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold">Thiết bị khẩn cấp</h2>
-            <p className="text-sm text-muted-foreground">
-              Emergency Devices - Truy cập nhanh
-            </p>
-          </div>
+          />
+          <h2 className="font-semibold">Khẩn cấp</h2>
           {hasActiveEmergency && (
-            <span className="ml-auto px-4 py-1.5 rounded-full bg-danger text-white text-sm font-bold animate-pulse">
-              ĐANG HOẠT ĐỘNG
+            <span className="ml-auto px-2 py-0.5 rounded-full bg-danger text-white text-xs font-bold animate-pulse">
+              ĐANG BẬT
             </span>
           )}
         </div>
 
-        {/* Emergency device buttons */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Emergency buttons - 2x2 on mobile, 4 cols on desktop */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
           {emergencyDevices.map(device => {
             const state = devices[device.id];
             const isOn = state?.status === 'on';
@@ -109,63 +101,41 @@ export function EmergencyPanel({ devices, onControl }: EmergencyPanelProps) {
                 }
                 disabled={!isOnline}
                 className={cn(
-                  'relative flex flex-col items-center justify-center gap-3 p-6 rounded-2xl',
-                  'border-2 transition-all duration-200',
-                  'focus:outline-none focus:ring-4 focus:ring-offset-2',
+                  'relative flex flex-col items-center gap-2 p-3 sm:p-4 rounded-xl',
+                  'border transition-all',
                   'disabled:opacity-50 disabled:cursor-not-allowed',
                   isOn
-                    ? 'border-danger bg-danger text-white hover:bg-danger/90 focus:ring-danger'
-                    : 'border-border bg-card hover:bg-muted hover:border-primary/30 focus:ring-primary'
+                    ? 'border-danger bg-danger text-white'
+                    : 'border-border bg-card hover:bg-muted'
                 )}
-                aria-label={`${isOn ? 'Tắt' : 'Bật'} ${device.nameVi}`}
-                aria-pressed={isOn}
               >
-                {/* Device Icon */}
                 {DeviceIcon && (
                   <DeviceIcon
                     className={cn(
-                      'h-10 w-10 transition-all duration-200',
+                      'h-6 w-6 sm:h-8 sm:w-8',
                       isOn && 'animate-bounce',
                       device.id === 'fan' && isOn && 'animate-spin'
                     )}
-                    aria-hidden="true"
                   />
                 )}
-                
-                {/* Device name */}
-                <span className="font-bold text-lg text-center">{device.nameVi}</span>
-                
-                {/* Status badge */}
+                <span className="font-medium text-xs sm:text-sm text-center leading-tight">
+                  {device.nameVi}
+                </span>
                 <span
                   className={cn(
-                    'inline-flex items-center gap-1.5 text-sm px-3 py-1 rounded-full font-medium',
-                    isOn
-                      ? 'bg-white/20 text-white'
-                      : 'bg-muted text-muted-foreground'
+                    'text-xs px-2 py-0.5 rounded-full',
+                    isOn ? 'bg-white/20' : 'bg-muted text-muted-foreground'
                   )}
                 >
-                  <span 
-                    className={cn(
-                      'h-2 w-2 rounded-full',
-                      isOn ? 'bg-white animate-pulse' : 'bg-muted-foreground'
-                    )}
-                    aria-hidden="true"
-                  />
-                  {isOn ? 'ĐANG BẬT' : 'ĐÃ TẮT'}
+                  {isOn ? 'BẬT' : 'TẮT'}
                 </span>
 
                 {/* Online indicator */}
-                <div className="absolute top-3 right-3">
+                <div className="absolute top-1.5 right-1.5">
                   {isOnline ? (
-                    <Wifi 
-                      className={cn('h-4 w-4', isOn ? 'text-white/80' : 'text-success')} 
-                      aria-label="Trực tuyến"
-                    />
+                    <Wifi className={cn('h-3 w-3', isOn ? 'text-white/70' : 'text-success')} />
                   ) : (
-                    <WifiOff 
-                      className="h-4 w-4 text-danger" 
-                      aria-label="Ngoại tuyến"
-                    />
+                    <WifiOff className="h-3 w-3 text-danger" />
                   )}
                 </div>
               </button>
@@ -174,7 +144,6 @@ export function EmergencyPanel({ devices, onControl }: EmergencyPanelProps) {
         </div>
       </div>
 
-      {/* Confirmation Modal */}
       {confirmState && (
         <ConfirmModal
           isOpen={true}

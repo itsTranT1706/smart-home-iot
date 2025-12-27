@@ -7,6 +7,7 @@ const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'emergency:control',
     'security:view',
     'security:manage',
+    'users:manage',
     'alerts:view',
   ],
   USER: [

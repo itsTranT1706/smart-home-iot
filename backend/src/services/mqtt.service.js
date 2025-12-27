@@ -23,10 +23,21 @@ const TOPICS = [
 ];
 
 function connect() {
-  client = mqtt.connect(process.env.MQTT_BROKER_URL, {
-    username: process.env.MQTT_USERNAME,
-    password: process.env.MQTT_PASSWORD
-  });
+  const BROKER_URL = process.env.MQTT_BROKER_URL || "mqtt://emqx-mqtt.vittapcode.id.vn:1883";
+
+  const options = {
+    clientId: "nodejs_backend_" + Math.random().toString(16).slice(2, 10),
+    username: process.env.MQTT_USERNAME || "test",
+    password: process.env.MQTT_PASSWORD || "viet",
+    clean: true,
+    connectTimeout: 5000,
+    reconnectPeriod: 5000,
+    protocolVersion: 4
+  };
+
+  console.log("Connecting to:", BROKER_URL);
+
+  client = mqtt.connect(BROKER_URL, options);
 
   client.on('connect', () => {
     console.log('MQTT connected');

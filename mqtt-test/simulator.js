@@ -6,9 +6,29 @@
  */
 
 const mqtt = require('mqtt');
+const BROKER_URL = "wss://emqx-ws.vittapcode.id.vn/mqtt";
 
-const BROKER_URL = 'mqtt://localhost:1883';
-const client = mqtt.connect(BROKER_URL);
+const options = {
+
+  clientId: "nodejs_ws_test_" + Math.random().toString(16).substr(2, 8),
+
+  username: "test",
+
+  password: "viet",
+
+  clean: true,
+
+  connectTimeout: 5000,
+
+  reconnectPeriod: 0,
+
+  protocolVersion: 4
+
+};
+
+console.log("Connecting to:", BROKER_URL);
+
+const client = mqtt.connect(BROKER_URL, options);
 
 // Device states
 let state = {
@@ -16,10 +36,12 @@ let state = {
   pump: false,
   door: false,
   alert: false,
+  dryer: false, // Dryer rack state
   lights: {
     living: false,
     outside: true, // auto mode
-    bedroom: false,
+    neopixel: false,
+    neopixelColor: '#FFFFFF',
     bedroomColor: 0
   },
   sensors: {
@@ -61,8 +83,15 @@ function publishAllStates() {
   client.publish('home/light/state', JSON.stringify({
     living: state.lights.living ? 'on' : 'off',
     outside: state.lights.outside ? 'auto' : 'off',
-    bedroom: state.lights.bedroom ? 'on' : 'off',
+    neopixel: state.lights.neopixel ? 'on' : 'off',
+    neopixelColor: state.lights.neopixelColor,
     bedroomColor: state.lights.bedroomColor,
+    online: true
+  }));
+
+  // Dryer rack
+  client.publish('home/dryer/state', JSON.stringify({
+    out: state.dryer,
     online: true
   }));
 
@@ -143,18 +172,34 @@ function handleMessage(topic, message) {
         state.lights.living = action === 'on';
       } else if (device === 'outside') {
         state.lights.outside = action === 'auto' || action === 'on';
-      } else if (device === 'bedroom') {
-        state.lights.bedroom = action === 'on';
-        state.lights.bedroomColor = action === 'on' ? 7 : 0;
+      } else if (device === 'neopixel') {
+        // NeoPixel RGB control
+        state.lights.neopixel = action === 'on';
+        if (action === 'on') {
+          state.lights.neopixelColor = payload.color || '#FFFFFF';
+          state.lights.bedroomColor = 7;
+        } else {
+          state.lights.bedroomColor = 0;
+        }
       }
       client.publish('home/light/state', JSON.stringify({
         living: state.lights.living ? 'on' : 'off',
         outside: state.lights.outside ? 'auto' : 'off',
-        bedroom: state.lights.bedroom ? 'on' : 'off',
+        neopixel: state.lights.neopixel ? 'on' : 'off',
+        neopixelColor: state.lights.neopixelColor,
         bedroomColor: state.lights.bedroomColor,
         online: true
       }));
-      console.log(`💡 Light [${device}]: ${action}`);
+      console.log(`💡 Light [${device}]: ${action}${device === 'neopixel' && payload.color ? ` (${payload.color})` : ''}`);
+      break;
+
+    case 'home/dryer/control':
+      state.dryer = action === 'on';
+      client.publish('home/dryer/state', JSON.stringify({
+        out: state.dryer,
+        online: true
+      }));
+      console.log(`👕 Dryer rack: ${state.dryer ? 'OUT' : 'IN'}`);
       break;
 
     case 'home/alert/control':
@@ -172,6 +217,27 @@ function handleMessage(topic, message) {
       publishAllStates();
       console.log(`🚨 Alert: ${state.alert ? 'ACTIVE' : 'INACTIVE'}`);
       break;
+
+    // Door access commands
+    case 'door/command':
+      if (action === 'unlock') {
+        console.log('🔓 Remote unlock command received');
+        simulateAccess(true);
+      } else if (action === 'reset_alarm') {
+        console.log('🔕 Reset alarm command received');
+        doorState.alarmActive = false;
+        doorState.failedAttempts = 0;
+        publishDoorStatus();
+      }
+      break;
+
+    case 'door/config/pin':
+      console.log('🔑 PIN update received:', payload.pinHash?.substring(0, 16) + '...');
+      break;
+
+    case 'door/config/rfid':
+      console.log('💳 RFID whitelist update received:', payload.whitelist?.length, 'cards');
+      break;
   }
 }
 
@@ -186,18 +252,27 @@ client.on('connect', () => {
     'home/pump/control',
     'home/door/control',
     'home/light/control',
-    'home/alert/control'
+    'home/alert/control',
+    'home/dryer/control',
+    // Door access topics
+    'door/config/pin',
+    'door/config/rfid',
+    'door/command'
   ]);
 
   // Publish initial states
   publishAllStates();
   publishSensors();
+  publishDoorStatus();
 
   // Publish sensors every 2 seconds
   setInterval(publishSensors, 2000);
 
   // Publish heartbeat every 10 seconds
   setInterval(publishHeartbeat, 10000);
+
+  // Publish door status every 30 seconds
+  setInterval(publishDoorStatus, 30000);
 
   // Randomly vary sensor values
   setInterval(() => {
@@ -206,8 +281,92 @@ client.on('connect', () => {
   }, 5000);
 
   console.log('Commands:');
+  console.log('  Type "access" to simulate successful access');
+  console.log('  Type "fail" to simulate failed attempt');
+  console.log('  Type "alarm" to trigger alarm (5 fails)');
   console.log('  Press Ctrl+C to stop\n');
+
+  // Interactive commands
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (input) => {
+    const cmd = input.trim().toLowerCase();
+    if (cmd === 'access') {
+      simulateAccess(true);
+    } else if (cmd === 'fail') {
+      simulateAccess(false);
+    } else if (cmd === 'alarm') {
+      simulateAlarm();
+    }
+  });
 });
+
+// Door access state
+let doorState = {
+  online: true,
+  alarmActive: false,
+  failedAttempts: 0
+};
+
+// Publish door status
+function publishDoorStatus() {
+  client.publish('door/status', JSON.stringify({
+    online: doorState.online,
+    alarmActive: doorState.alarmActive,
+    failedAttempts: doorState.failedAttempts
+  }));
+  console.log(`🚪 Door status: online=${doorState.online}, alarm=${doorState.alarmActive}, fails=${doorState.failedAttempts}`);
+}
+
+// Simulate access attempt
+function simulateAccess(success) {
+  const rfidUid = 'A1B2C3D4';
+  
+  if (success) {
+    doorState.failedAttempts = 0;
+    doorState.alarmActive = false;
+    
+    client.publish('door/access', JSON.stringify({
+      event: 'access_granted',
+      rfidUid: rfidUid,
+      method: 'rfid_pin',
+      timestamp: Date.now()
+    }));
+    console.log('✅ Access granted!');
+  } else {
+    doorState.failedAttempts++;
+    
+    client.publish('door/access', JSON.stringify({
+      event: 'access_denied',
+      rfidUid: rfidUid,
+      method: 'invalid_pin',
+      timestamp: Date.now()
+    }));
+    console.log(`❌ Access denied! (${doorState.failedAttempts}/5)`);
+    
+    // Check for alarm trigger
+    if (doorState.failedAttempts >= 5) {
+      simulateAlarm();
+    }
+  }
+  
+  publishDoorStatus();
+}
+
+// Simulate alarm
+function simulateAlarm() {
+  doorState.alarmActive = true;
+  doorState.failedAttempts = 5;
+  
+  client.publish('door/alarm', JSON.stringify({
+    reason: 'max_failed_attempts',
+    failCount: 5,
+    lastRfid: 'A1B2C3D4',
+    timestamp: Date.now()
+  }));
+  
+  console.log('🚨 ALARM TRIGGERED! 5 failed attempts');
+  publishDoorStatus();
+}
 
 client.on('message', handleMessage);
 

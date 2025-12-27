@@ -62,6 +62,48 @@ class ApiClient {
       body: JSON.stringify({ token, platform }),
     });
   }
+
+  // Door history
+  getDoorHistory(params?: { page?: number; limit?: number; event?: string }) {
+    const queryParams: Record<string, string> = {};
+    if (params?.page) queryParams.page = String(params.page);
+    if (params?.limit) queryParams.limit = String(params.limit);
+    if (params?.event) queryParams.event = params.event;
+    const query = new URLSearchParams(queryParams).toString();
+    return this.request<{
+      logs: Array<{
+        id: number;
+        event: string;
+        method: string | null;
+        timestamp: string;
+        user: { id: number; username: string } | null;
+      }>;
+      total: number;
+      page: number;
+      totalPages: number;
+    }>(`/doors/history${query ? `?${query}` : ''}`);
+  }
+
+  // RFID Card Management
+  getMyRfidCard() {
+    return this.request<{
+      hasCard: boolean;
+      card: {
+        id: number;
+        uid: string;
+        status: string;
+        createdAt: string;
+      } | null;
+    }>('/doors/rfid/my-card');
+  }
+
+  reportLostCard() {
+    return this.request<{
+      success: boolean;
+      card: { id: number; uid: string; username: string };
+      message: string;
+    }>('/doors/rfid/report-lost', { method: 'POST' });
+  }
 }
 
 export const api = new ApiClient();

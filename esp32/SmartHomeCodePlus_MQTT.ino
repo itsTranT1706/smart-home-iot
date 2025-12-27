@@ -1,5 +1,6 @@
-// ==================== SMART HOME ESP32 - MQTT VERSION ====================
-// Original code with Blynk replaced by MQTT for web dashboard
+// ==================== SMART HOME ESP32 - MQTT VERSION + DOOR ACCESS ====================
+// Original SmartHomeCodePlus_MQTT.ino with enhanced door access system
+// Added: SHA-256 authentication, 5-fail alarm, MQTT door access logs
 
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
@@ -9,6 +10,8 @@
 #include <MFRC522.h>
 #include <ESP32Servo.h>
 #include <Adafruit_NeoPixel.h>
+#include <mbedtls/sha256.h>
+#include <Preferences.h>
 
 // ⚡ Fix conflict Keypad_I2C và PCF8574
 #undef PCF8574
@@ -26,16 +29,17 @@ char ssid[] = "Truonghop";
 char pass[] = "khongbiet@";
 
 // ================== MQTT Config ==================
-const char* mqtt_server = "localhost";  // ⚠️ ĐỔI THÀNH IP EMQX CỦA BẠN
-const int mqtt_port = 1883;
-const char* mqtt_user = "admin";
-const char* mqtt_pass = "admin1234";
+const char* mqtt_server = "emqx-mqtt.vittapcode.id.vn";  // EMQX broker (TCP endpoint)
+const int mqtt_port = 1883;                              // Standard MQTT port
+const char* mqtt_user = "test";                          // MQTT username
+const char* mqtt_pass = "viet";                          // MQTT password
 const char* device_id = "esp32_smarthome";
 
 WiFiClient espClient;
 PubSubClient mqtt(espClient);
+Preferences preferences;
 
-// MQTT Topics - Publish
+// MQTT Topics - Publish (Original SmartHome)
 #define TOPIC_SENSOR_GAS      "home/sensor/gas"
 #define TOPIC_SENSOR_FIRE     "home/sensor/fire"
 #define TOPIC_SENSOR_LIGHT    "home/sensor/light"
@@ -47,17 +51,28 @@ PubSubClient mqtt(espClient);
 #define TOPIC_LIGHT_STATE     "home/light/state"
 #define TOPIC_ALERT_STATE     "home/alert/state"
 
-// MQTT Topics - Subscribe
+// MQTT Topics - Subscribe (Original SmartHome)
 #define TOPIC_FAN_CTRL        "home/fan/control"
 #define TOPIC_PUMP_CTRL       "home/pump/control"
 #define TOPIC_DOOR_CTRL       "home/door/control"
 #define TOPIC_LIGHT_CTRL      "home/light/control"
 #define TOPIC_ALERT_CTRL      "home/alert/control"
 
+// MQTT Topics - Door Access System (New)
+#define TOPIC_DOOR_ACCESS     "door/access"
+#define TOPIC_DOOR_ALARM      "door/alarm"
+#define TOPIC_DOOR_STATUS     "door/status"
+#define TOPIC_DOOR_CONFIG_PIN "door/config/pin"
+#define TOPIC_DOOR_CONFIG_RFID "door/config/rfid"
+#define TOPIC_DOOR_COMMAND    "door/command"
+
+// MQTT Topics - RFID Enrollment
+#define TOPIC_DOOR_ENROLLMENT       "door/enrollment"
+#define TOPIC_DOOR_ENROLLMENT_SCAN  "door/enrollment/scan"
+#define TOPIC_DOOR_ENROLLMENT_RESULT "door/enrollment/result"
+
 // ================== LCD I2C ==================
 LiquidCrystal_I2C lcd01(0x27, 16, 2);  // LCD địa chỉ 27
-
-// ================== LCD I2C BỔ SUNG ==================
 LiquidCrystal_I2C lcd02(0x26, 16, 2);  // LCD địa chỉ 26
 
 // ================== Keypad qua PCF8574 ==================
@@ -89,8 +104,7 @@ Servo doorServo;
 #define RELAY_PUMP 26    // bơm
 #define BUZZER_PIN 14    // buzzer
 #define LED_ALARM 12     // LED đỏ cảnh báo 🔴
-#define LDR_SENSOR 32    // cảm biến ánh sáng (DO -> GPIO36 ADC1_CH0)
-
+#define LDR_SENSOR 32    // cảm biến ánh sáng
 
 // ================== Hệ thống đèn ==================
 #define LIGHT_OUT 17  // đèn ngoài (relay)
@@ -105,8 +119,7 @@ Adafruit_NeoPixel pixels(NUMPIXELS, LIGHT_BED, NEO_GRB + NEO_KHZ800);
 Servo dryServo;           // servo giàn phơi
 #define DRY_SERVO_PIN 13  // chân servo phơi
 
-bool dryingOut = false;  // trạng thái giàn phơi (false = thu vào, true = trải ra)
-
+bool dryingOut = false;  // trạng thái giàn phơi
 
 // ================== PCF8574 Buttons ==================
 PCF8574 pcf(0x21);
@@ -119,7 +132,7 @@ PCF8574 pcf(0x21);
 #define BTN_L_BED 6
 #define BTN_FIRE 7
 
-// ================== Biến toàn cục ==================
+// ================== Biến toàn cục (Original SmartHome) ==================
 bool wifiConnected = false;
 String passwordSet = "1234";
 String inputPass = "";
@@ -130,25 +143,252 @@ bool gasAlertSent = false;
 bool fanState = false;
 bool pumpState = false;
 bool alarmMuted = false;
-
 bool lightOut = false, lightLiv = false, lightBed = false;
 bool fireDoorOpened = false;
+bool changePassMode = false;
+int changeStep = 0;
+String newPassword = "";
+bool lightOutAuto = true;
+int bedColorIndex = 0;
 
-bool changePassMode = false;  // đang trong chế độ đổi mật khẩu
-int changeStep = 0;           // bước đổi mật khẩu (0 = chưa, 1 = nhập cũ, 2 = nhập mới)
-String newPassword = "";      // để lưu mật khẩu mới
+// ================== Door Access Variables (New) ==================
+#define MAX_RFID_CARDS 3
+#define PIN_LENGTH 4
+#define MAX_FAILED_ATTEMPTS 5
 
-bool lightOutAuto = true;  // true = auto, false = manual OFF
+struct RFIDCard {
+  char uidHash[65];  // SHA-256 hex string
+  char username[32];
+  bool active;
+};
 
-int bedColorIndex = 0;  // lưu trạng thái màu hiện tại
+RFIDCard rfidWhitelist[MAX_RFID_CARDS];
+char storedPinHash[65];
+int failedAttempts = 0;
+bool doorAlarmActive = false;
+bool rfidValidated = false;
+String currentRfidUid = "";
+String inputPin = "";
+unsigned long rfidTimeout = 0;
+const unsigned long RFID_TIMEOUT_MS = 30000; // 30 seconds to enter PIN
+
+// ================== RFID Enrollment Variables (New) ==================
+bool enrollmentMode = false;
+String enrollmentUsername = "";
+unsigned long enrollmentStartTime = 0;
+const unsigned long ENROLLMENT_TIMEOUT_MS = 60000; // 60 seconds timeout
 
 // ================== MQTT Timing ==================
 unsigned long lastMqttPublish = 0;
 unsigned long lastHeartbeat = 0;
+unsigned long lastDoorStatus = 0;
 #define MQTT_PUBLISH_INTERVAL 500
 #define HEARTBEAT_INTERVAL 10000
+#define DOOR_STATUS_INTERVAL 30000
 
-// ================== MQTT Helper Functions ==================
+
+// ================== SHA-256 Hash Function (New) ==================
+void sha256Hash(const char* input, char* output) {
+  unsigned char hash[32];
+  mbedtls_sha256_context ctx;
+  
+  mbedtls_sha256_init(&ctx);
+  mbedtls_sha256_starts(&ctx, 0);
+  mbedtls_sha256_update(&ctx, (const unsigned char*)input, strlen(input));
+  mbedtls_sha256_finish(&ctx, hash);
+  mbedtls_sha256_free(&ctx);
+  
+  for (int i = 0; i < 32; i++) {
+    sprintf(output + (i * 2), "%02x", hash[i]);
+  }
+  output[64] = '\0';
+}
+
+// ================== NVS Storage Functions (New) ==================
+void loadCredentials() {
+  preferences.begin("doorauth", true);
+  
+  String pin = preferences.getString("pinHash", "");
+  if (pin.length() > 0) {
+    pin.toCharArray(storedPinHash, 65);
+  } else {
+    sha256Hash("1234", storedPinHash);
+  }
+  
+  for (int i = 0; i < MAX_RFID_CARDS; i++) {
+    String key = "rfid" + String(i);
+    String hash = preferences.getString((key + "_hash").c_str(), "");
+    String name = preferences.getString((key + "_name").c_str(), "");
+    
+    if (hash.length() > 0) {
+      hash.toCharArray(rfidWhitelist[i].uidHash, 65);
+      name.toCharArray(rfidWhitelist[i].username, 32);
+      rfidWhitelist[i].active = true;
+    } else {
+      rfidWhitelist[i].active = false;
+    }
+  }
+  
+  preferences.end();
+  Serial.println("✅ Door credentials loaded from NVS");
+}
+
+void saveCredentials() {
+  preferences.begin("doorauth", false);
+  preferences.putString("pinHash", storedPinHash);
+  
+  for (int i = 0; i < MAX_RFID_CARDS; i++) {
+    String key = "rfid" + String(i);
+    if (rfidWhitelist[i].active) {
+      preferences.putString((key + "_hash").c_str(), rfidWhitelist[i].uidHash);
+      preferences.putString((key + "_name").c_str(), rfidWhitelist[i].username);
+    } else {
+      preferences.remove((key + "_hash").c_str());
+      preferences.remove((key + "_name").c_str());
+    }
+  }
+  
+  preferences.end();
+  Serial.println("✅ Door credentials saved to NVS");
+}
+
+// ================== Door Access Authentication (New) ==================
+bool validateRfidHash(String uid) {
+  char uidHash[65];
+  sha256Hash(uid.c_str(), uidHash);
+  
+  for (int i = 0; i < MAX_RFID_CARDS; i++) {
+    if (rfidWhitelist[i].active && strcmp(uidHash, rfidWhitelist[i].uidHash) == 0) {
+      Serial.printf("✅ RFID valid: %s\n", rfidWhitelist[i].username);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool validatePinHash(String pin) {
+  char pinHash[65];
+  sha256Hash(pin.c_str(), pinHash);
+  return strcmp(pinHash, storedPinHash) == 0;
+}
+
+// ================== Door Access MQTT Functions (New) ==================
+void publishDoorAccessLog(const char* event, String rfidUid, String method) {
+  if (!mqtt.connected()) return;
+  
+  StaticJsonDocument<256> doc;
+  doc["event"] = event;
+  doc["rfidUid"] = rfidUid.length() > 0 ? rfidUid : "NONE";
+  doc["method"] = method;
+  doc["timestamp"] = millis();
+  
+  char buffer[256];
+  serializeJson(doc, buffer);
+  mqtt.publish(TOPIC_DOOR_ACCESS, buffer);
+  Serial.printf("📤 Door Access: %s\n", event);
+}
+
+void publishDoorAlarm(const char* reason) {
+  if (!mqtt.connected()) return;
+  
+  StaticJsonDocument<256> doc;
+  doc["reason"] = reason;
+  doc["failCount"] = failedAttempts;
+  doc["lastRfid"] = currentRfidUid.length() > 0 ? currentRfidUid : "UNKNOWN";
+  doc["timestamp"] = millis();
+  
+  char buffer[256];
+  serializeJson(doc, buffer);
+  mqtt.publish(TOPIC_DOOR_ALARM, buffer);
+  Serial.println("📤 Door Alarm published");
+}
+
+void publishDoorStatusEnhanced() {
+  if (!mqtt.connected()) return;
+  
+  StaticJsonDocument<256> doc;
+  doc["online"] = true;
+  doc["alarmActive"] = doorAlarmActive;
+  doc["failedAttempts"] = failedAttempts;
+  
+  char buffer[256];
+  serializeJson(doc, buffer);
+  mqtt.publish(TOPIC_DOOR_STATUS, buffer);
+}
+
+void handleFailedDoorAttempt(String reason, String rfidUid) {
+  failedAttempts++;
+  Serial.printf("❌ Failed attempt %d/5: %s\n", failedAttempts, reason.c_str());
+  
+  buzzerBeep(1, 500, 0);
+  digitalWrite(LED_ALARM, HIGH);
+  delay(300);
+  digitalWrite(LED_ALARM, LOW);
+  
+  publishDoorAccessLog("access_denied", rfidUid, reason);
+  
+  if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
+    triggerDoorAlarm();
+  }
+  
+  rfidValidated = false;
+  currentRfidUid = "";
+  inputPin = "";
+}
+
+void triggerDoorAlarm() {
+  doorAlarmActive = true;
+  Serial.println("🚨 DOOR ALARM - 5 failed attempts!");
+  
+  publishDoorAlarm("max_failed_attempts");
+  
+  digitalWrite(LED_ALARM, HIGH);
+  
+  for (int i = 0; i < 10; i++) {
+    digitalWrite(BUZZER_PIN, HIGH);
+    delay(200);
+    digitalWrite(BUZZER_PIN, LOW);
+    delay(100);
+  }
+  
+  lcd01.clear();
+  lcd01.print("!!! ALARM !!!");
+  lcd01.setCursor(0, 1);
+  lcd01.print("5 lan that bai");
+}
+
+void resetDoorAlarm() {
+  doorAlarmActive = false;
+  failedAttempts = 0;
+  digitalWrite(LED_ALARM, LOW);
+  digitalWrite(BUZZER_PIN, LOW);
+  
+  lcd01.clear();
+  lcd01.print("Alarm reset");
+  delay(1000);
+  lcd01.clear();
+  lcd01.print("Nhap mat khau:");
+  
+  publishDoorStatusEnhanced();
+  Serial.println("✅ Door alarm reset");
+}
+
+void unlockDoorEnhanced() {
+  Serial.println("🔓 Door unlocked (Enhanced)!");
+  
+  buzzerBeep(2, 100, 100);
+  openAndCloseDoorSmooth();
+  
+  failedAttempts = 0;
+  rfidValidated = false;
+  currentRfidUid = "";
+  inputPin = "";
+  
+  publishDoorAccessLog("access_granted", currentRfidUid, "rfid_pin");
+}
+
+
+// ================== MQTT Helper Functions (Original) ==================
 void publishJson(const char* topic, JsonDocument& doc) {
   char buffer[256];
   serializeJson(doc, buffer);
@@ -178,11 +418,13 @@ void publishDoorState() {
 }
 
 void publishLightState() {
-  StaticJsonDocument<128> doc;
+  StaticJsonDocument<256> doc;
   doc["living"] = lightLiv ? "on" : "off";
   doc["outside"] = lightOutAuto ? "auto" : "off";
-  doc["bedroom"] = bedColorIndex > 0 ? "on" : "off";
-  doc["bedroomColor"] = bedColorIndex;
+  doc["bedroom"] = lightBed ? "on" : "off";
+  doc["neopixel"] = bedColorIndex > 0 ? "on" : "off";
+  doc["neopixelColor"] = bedColorIndex > 0 ? neoPixelColorHex : "";
+  doc["bedroomColor"] = bedColorIndex; // Backward compatibility
   doc["online"] = true;
   publishJson(TOPIC_LIGHT_STATE, doc);
 }
@@ -202,7 +444,119 @@ void publishAllStates() {
   publishAlertState();
 }
 
-// ================== MQTT Callback (nhận lệnh từ Web) ==================
+// ================== Helper Functions (Original) ==================
+void neoPixelOn() {
+  for (int i = 0; i < NUMPIXELS; i++) {
+    pixels.setPixelColor(i, pixels.Color(255, 255, 255));
+  }
+  pixels.show();
+}
+
+void neoPixelOff() {
+  for (int i = 0; i < NUMPIXELS; i++) {
+    pixels.setPixelColor(i, 0);
+  }
+  pixels.show();
+}
+
+void moveServoSmooth(Servo &servo, int startAngle, int endAngle, int stepDelay) {
+  if (startAngle < endAngle) {
+    for (int pos = startAngle; pos <= endAngle; pos++) {
+      servo.write(pos);
+      delay(stepDelay);
+    }
+  } else {
+    for (int pos = startAngle; pos >= endAngle; pos--) {
+      servo.write(pos);
+      delay(stepDelay);
+    }
+  }
+}
+
+void buzzerBeep(int times, int duration, int pause) {
+  for (int i = 0; i < times; i++) {
+    digitalWrite(BUZZER_PIN, HIGH);
+    delay(duration);
+    digitalWrite(BUZZER_PIN, LOW);
+    if (i < times - 1) delay(pause);
+  }
+}
+
+void setBedColor(int index) {
+  bedColorIndex = index;
+  if (index == 0) {
+    neoPixelOff();
+  } else {
+    uint32_t color;
+    switch (index) {
+      case 1: color = pixels.Color(255, 0, 0); break;
+      case 2: color = pixels.Color(0, 255, 0); break;
+      case 3: color = pixels.Color(0, 0, 255); break;
+      case 4: color = pixels.Color(255, 255, 0); break;
+      case 5: color = pixels.Color(255, 0, 255); break;
+      case 6: color = pixels.Color(0, 255, 255); break;
+      case 7: color = pixels.Color(255, 255, 255); break;
+      default: color = 0; break;
+    }
+    for (int i = 0; i < NUMPIXELS; i++) {
+      pixels.setPixelColor(i, color);
+    }
+    pixels.show();
+  }
+}
+
+// NeoPixel RGB color storage
+String neoPixelColorHex = "#FFFFFF";
+
+// Set NeoPixel color from hex string (e.g., "#FF0000")
+void setNeoPixelColor(const char* hexColor) {
+  neoPixelColorHex = String(hexColor);
+  
+  // Parse hex color
+  long colorValue = strtol(hexColor + 1, NULL, 16); // Skip '#'
+  uint8_t r = (colorValue >> 16) & 0xFF;
+  uint8_t g = (colorValue >> 8) & 0xFF;
+  uint8_t b = colorValue & 0xFF;
+  
+  // Set all pixels to the color
+  for (int i = 0; i < NUMPIXELS; i++) {
+    pixels.setPixelColor(i, pixels.Color(r, g, b));
+  }
+  pixels.show();
+  
+  // Update bedColorIndex for backward compatibility
+  bedColorIndex = 7; // Mark as on
+  
+  Serial.printf("🌈 NeoPixel set to: %s (R:%d G:%d B:%d)\n", hexColor, r, g, b);
+}
+
+// ================== Door Functions (Original) ==================
+void openDoorSmooth() {
+  lcd01.clear();
+  lcd01.print("Mo cua...");
+  moveServoSmooth(doorServo, 0, 90, 12);
+}
+
+void closeDoorSmooth() {
+  lcd01.clear();
+  lcd01.print("Dong cua...");
+  moveServoSmooth(doorServo, 90, 0, 12);
+  lcd01.clear();
+  lcd01.print("Nhap mat khau:");
+}
+
+void openAndCloseDoorSmooth() {
+  openDoorSmooth();
+  fireDoorOpened = true;
+  publishDoorState();
+  delay(3000);
+  closeDoorSmooth();
+  fireDoorOpened = false;
+  publishDoorState();
+}
+
+
+// ================== MQTT Callback (Enhanced) ==================
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String message;
   for (unsigned int i = 0; i < length; i++) {
@@ -214,18 +568,19 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   Serial.print("]: ");
   Serial.println(message);
 
-  StaticJsonDocument<200> doc;
+  StaticJsonDocument<512> doc;
   DeserializationError error = deserializeJson(doc, message);
   if (error) {
     Serial.println("❌ JSON parse failed");
     return;
   }
 
+  String topicStr = String(topic);
   String action = doc["action"] | "";
   String device = doc["device"] | "";
 
-  // ---- Điều khiển Quạt ----
-  if (String(topic) == TOPIC_FAN_CTRL) {
+  // ========== Original SmartHome MQTT Handlers ==========
+  if (topicStr == TOPIC_FAN_CTRL) {
     fanState = (action == "on");
     digitalWrite(RELAY_FAN, fanState ? LOW : HIGH);
     Serial.println(fanState ? "🌀 MQTT: Quạt ON" : "🌀 MQTT: Quạt OFF");
@@ -233,8 +588,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     lcd02.print(fanState ? "Quat: ON" : "Quat: OFF");
     publishFanState();
   }
-  // ---- Điều khiển Bơm ----
-  else if (String(topic) == TOPIC_PUMP_CTRL) {
+  else if (topicStr == TOPIC_PUMP_CTRL) {
     pumpState = (action == "on");
     digitalWrite(RELAY_PUMP, pumpState ? LOW : HIGH);
     Serial.println(pumpState ? "💧 MQTT: Bơm ON" : "💧 MQTT: Bơm OFF");
@@ -242,14 +596,15 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     lcd02.print(pumpState ? "Bom: ON" : "Bom: OFF");
     publishPumpState();
   }
-  // ---- Điều khiển Cửa ----
-  else if (String(topic) == TOPIC_DOOR_CTRL) {
+  else if (topicStr == TOPIC_DOOR_CTRL) {
     if (action == "open" && !fireDoorOpened) {
       buzzerBeep(2, 100, 100);
       openDoorSmooth();
       fireDoorOpened = true;
       lcd02.clear();
       lcd02.print("Cua: MO (MQTT)");
+      publishDoorAccessLog("access_granted", "MQTT", "web_admin");
+      failedAttempts = 0;
     } else if (action == "close" && fireDoorOpened) {
       buzzerBeep(2, 100, 100);
       closeDoorSmooth();
@@ -259,8 +614,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     }
     publishDoorState();
   }
-  // ---- Điều khiển Đèn ----
-  else if (String(topic) == TOPIC_LIGHT_CTRL) {
+  else if (topicStr == TOPIC_LIGHT_CTRL) {
     if (device == "living") {
       lightLiv = (action == "on");
       digitalWrite(LIGHT_LIV, lightLiv ? HIGH : LOW);
@@ -278,18 +632,26 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
         lcd02.print("Den ngoai: OFF");
       }
     } else if (device == "bedroom") {
+      // Standard bedroom light ON/OFF
+      lightBed = (action == "on");
+      lcd02.clear();
+      lcd02.print(lightBed ? "Den ngu: ON" : "Den ngu: OFF");
+    } else if (device == "neopixel") {
+      // NeoPixel RGB control with color picker
       if (action == "on") {
-        setBedColor(7);
+        const char* colorHex = doc["color"] | "#FFFFFF";
+        setNeoPixelColor(colorHex);
+        lcd02.clear();
+        lcd02.print("NeoPixel: ON");
       } else {
         setBedColor(0);
+        lcd02.clear();
+        lcd02.print("NeoPixel: OFF");
       }
-      lcd02.clear();
-      lcd02.print(bedColorIndex > 0 ? "Den ngu: ON" : "Den ngu: OFF");
     }
     publishLightState();
   }
-  // ---- Điều khiển Cảnh báo ----
-  else if (String(topic) == TOPIC_ALERT_CTRL) {
+  else if (topicStr == TOPIC_ALERT_CTRL) {
     if (action == "on") {
       emergencyMode = true;
       digitalWrite(BUZZER_PIN, HIGH);
@@ -331,136 +693,157 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     }
     publishAllStates();
   }
+  
+  // ========== New Door Access MQTT Handlers ==========
+  else if (topicStr == TOPIC_DOOR_CONFIG_PIN) {
+    const char* newPinHash = doc["pinHash"];
+    if (newPinHash && strlen(newPinHash) == 64) {
+      strcpy(storedPinHash, newPinHash);
+      saveCredentials();
+      Serial.println("✅ PIN updated via MQTT");
+    }
+  }
+  else if (topicStr == TOPIC_DOOR_CONFIG_RFID) {
+    JsonArray whitelist = doc["whitelist"];
+    for (int i = 0; i < MAX_RFID_CARDS; i++) {
+      rfidWhitelist[i].active = false;
+    }
+    
+    int idx = 0;
+    for (JsonObject card : whitelist) {
+      if (idx >= MAX_RFID_CARDS) break;
+      const char* uidHash = card["uidHash"];
+      const char* username = card["username"] | "User";
+      
+      if (uidHash && strlen(uidHash) == 64) {
+        strcpy(rfidWhitelist[idx].uidHash, uidHash);
+        strncpy(rfidWhitelist[idx].username, username, 31);
+        rfidWhitelist[idx].active = true;
+        idx++;
+      }
+    }
+    saveCredentials();
+    Serial.printf("✅ RFID whitelist updated: %d cards\n", idx);
+  }
+  else if (topicStr == TOPIC_DOOR_COMMAND) {
+    if (strcmp(action.c_str(), "unlock") == 0) {
+      buzzerBeep(2, 100, 100);
+      openAndCloseDoorSmooth();
+      publishDoorAccessLog("access_granted", "REMOTE", "web_admin");
+      failedAttempts = 0;
+    } else if (strcmp(action.c_str(), "reset_alarm") == 0) {
+      resetDoorAlarm();
+    }
+  }
+  // ========== RFID Enrollment MQTT Handlers ==========
+  else if (topicStr == TOPIC_DOOR_ENROLLMENT) {
+    if (strcmp(action.c_str(), "start") == 0) {
+      // Enter enrollment mode
+      enrollmentMode = true;
+      enrollmentStartTime = millis();
+      const char* username = doc["username"] | "User";
+      enrollmentUsername = String(username);
+      
+      lcd01.clear();
+      lcd01.print("Dang ky the:");
+      lcd01.setCursor(0, 1);
+      lcd01.print(enrollmentUsername.substring(0, 16));
+      
+      buzzerBeep(2, 100, 100);
+      Serial.printf("📝 Enrollment mode started for: %s\n", username);
+    } else if (strcmp(action.c_str(), "cancel") == 0) {
+      // Exit enrollment mode
+      enrollmentMode = false;
+      enrollmentUsername = "";
+      
+      lcd01.clear();
+      lcd01.print("Huy dang ky");
+      delay(1000);
+      lcd01.clear();
+      lcd01.print("Nhap mat khau:");
+      
+      buzzerBeep(1, 500, 0);
+      Serial.println("❌ Enrollment mode cancelled");
+    }
+  }
+  else if (topicStr == TOPIC_DOOR_ENROLLMENT_RESULT) {
+    // Handle enrollment result from server
+    bool success = doc["success"] | false;
+    const char* message = doc["message"] | "";
+    
+    enrollmentMode = false;
+    enrollmentUsername = "";
+    
+    lcd01.clear();
+    if (success) {
+      lcd01.print("Dang ky OK!");
+      lcd01.setCursor(0, 1);
+      lcd01.print(String(message).substring(0, 16));
+      buzzerBeep(3, 100, 100);
+      Serial.printf("✅ Enrollment success: %s\n", message);
+    } else {
+      lcd01.print("Dang ky FAIL!");
+      lcd01.setCursor(0, 1);
+      lcd01.print(String(message).substring(0, 16));
+      buzzerBeep(1, 1000, 0);
+      Serial.printf("❌ Enrollment failed: %s\n", message);
+    }
+    
+    delay(3000);
+    lcd01.clear();
+    lcd01.print("Nhap mat khau:");
+  }
 }
+
+// Non-blocking MQTT reconnect
+unsigned long lastMqttReconnect = 0;
+#define MQTT_RECONNECT_INTERVAL 5000
 
 void connectMQTT() {
-  while (!mqtt.connected()) {
-    Serial.print("🔗 Connecting MQTT...");
-    String clientId = "ESP32-" + String(random(0xffff), HEX);
+  // Non-blocking: only try once per interval
+  if (millis() - lastMqttReconnect < MQTT_RECONNECT_INTERVAL) {
+    return;
+  }
+  lastMqttReconnect = millis();
+  
+  Serial.print("🔗 Connecting MQTT...");
+  String clientId = "ESP32-" + String(random(0xffff), HEX);
+  
+  if (mqtt.connect(clientId.c_str(), mqtt_user, mqtt_pass)) {
+    Serial.println("connected!");
+    lcd02.clear();
+    lcd02.print("MQTT: OK");
     
-    if (mqtt.connect(clientId.c_str(), mqtt_user, mqtt_pass)) {
-      Serial.println("connected!");
-      lcd02.clear();
-      lcd02.print("MQTT: OK");
-      
-      // Subscribe to control topics
-      mqtt.subscribe(TOPIC_FAN_CTRL);
-      mqtt.subscribe(TOPIC_PUMP_CTRL);
-      mqtt.subscribe(TOPIC_DOOR_CTRL);
-      mqtt.subscribe(TOPIC_LIGHT_CTRL);
-      mqtt.subscribe(TOPIC_ALERT_CTRL);
-      
-      // Publish initial states
-      publishAllStates();
-    } else {
-      Serial.print("failed, rc=");
-      Serial.print(mqtt.state());
-      Serial.println(" retry in 3s");
-      lcd02.clear();
-      lcd02.print("MQTT: Fail");
-      delay(3000);
-    }
-  }
-}
-
-// ================== HÀM MỞ / ĐÓNG CỬA MƯỢT ==================
-
-// Mở cửa mượt
-void openDoorSmooth() {
-  lcd01.clear();
-  lcd01.print("Mo cua...");
-  moveServoSmooth(doorServo, 0, 90, 12);  // bước 1°, delay 12ms
-}
-
-// Đóng cửa mượt
-void closeDoorSmooth() {
-  lcd01.clear();
-  lcd01.print("Dong cua...");
-  moveServoSmooth(doorServo, 90, 0, 12);  // bước 1°, delay 12ms
-  lcd01.clear();
-  lcd01.print("Nhap mat khau:");
-}
-
-// Mở rồi đóng mượt (tự động đóng sau 3 giây)
-void openAndCloseDoorSmooth() {
-  openDoorSmooth();
-  fireDoorOpened = true;
-  publishDoorState();
-  delay(3000);
-  closeDoorSmooth();
-  fireDoorOpened = false;
-  publishDoorState();
-}
-
-
-// ================== NeoPixel Helper ==================
-void neoPixelOn() {
-  for (int i = 0; i < NUMPIXELS; i++) {
-    pixels.setPixelColor(i, pixels.Color(255, 255, 255));  // sáng trắng
-  }
-  pixels.show();
-}
-void neoPixelOff() {
-  for (int i = 0; i < NUMPIXELS; i++) {
-    pixels.setPixelColor(i, 0);  // tắt
-  }
-  pixels.show();
-}
-
-// ================== SMOOTH SERVO PHOI ==================
-void moveServoSmooth(Servo &servo, int startAngle, int endAngle, int stepDelay) {
-  if (startAngle < endAngle) {
-    for (int pos = startAngle; pos <= endAngle; pos++) {
-      servo.write(pos);
-      delay(stepDelay);  // delay giữa các bước
-    }
+    // Subscribe to original SmartHome topics
+    mqtt.subscribe(TOPIC_FAN_CTRL);
+    mqtt.subscribe(TOPIC_PUMP_CTRL);
+    mqtt.subscribe(TOPIC_DOOR_CTRL);
+    mqtt.subscribe(TOPIC_LIGHT_CTRL);
+    mqtt.subscribe(TOPIC_ALERT_CTRL);
+    
+    // Subscribe to new Door Access topics
+    mqtt.subscribe(TOPIC_DOOR_CONFIG_PIN);
+    mqtt.subscribe(TOPIC_DOOR_CONFIG_RFID);
+    mqtt.subscribe(TOPIC_DOOR_COMMAND);
+    
+    // Subscribe to RFID Enrollment topics
+    mqtt.subscribe(TOPIC_DOOR_ENROLLMENT);
+    mqtt.subscribe(TOPIC_DOOR_ENROLLMENT_RESULT);
+    
+    // Publish initial states
+    publishAllStates();
+    publishDoorStatusEnhanced();
   } else {
-    for (int pos = startAngle; pos >= endAngle; pos--) {
-      servo.write(pos);
-      delay(stepDelay);
-    }
+    Serial.print("failed, rc=");
+    Serial.print(mqtt.state());
+    Serial.println(" - system continues offline");
+    lcd02.clear();
+    lcd02.print("MQTT: Offline");
   }
 }
 
 
-// ================== BUZZERBEEP ==================
-void buzzerBeep(int times, int duration, int pause) {
-  for (int i = 0; i < times; i++) {
-    digitalWrite(BUZZER_PIN, HIGH);
-    delay(duration);
-    digitalWrite(BUZZER_PIN, LOW);
-    if (i < times - 1) delay(pause);  // nghỉ giữa các tiếng beep
-  }
-}
-
-// ================== NEOPIXEL12LED ==================
-void setBedColor(int index) {
-  bedColorIndex = index;
-  if (index == 0) {
-    neoPixelOff();  // tắt hẳn
-  } else {
-    uint32_t color;
-    switch (index) {
-      case 1: color = pixels.Color(255, 0, 0); break;      // đỏ
-      case 2: color = pixels.Color(0, 255, 0); break;      // xanh lá
-      case 3: color = pixels.Color(0, 0, 255); break;      // xanh dương
-      case 4: color = pixels.Color(255, 255, 0); break;    // vàng
-      case 5: color = pixels.Color(255, 0, 255); break;    // tím
-      case 6: color = pixels.Color(0, 255, 255); break;    // cyan
-      case 7: color = pixels.Color(255, 255, 255); break;  // trắng
-      default: color = 0; break;
-    }
-
-    if (index > 0 && index <= 7) {
-      for (int i = 0; i < NUMPIXELS; i++) {
-        pixels.setPixelColor(i, color);
-      }
-      pixels.show();
-    }
-  }
-}
-
-// ================== Setup ==================
+// ================== Setup (Enhanced) ==================
 void setup() {
   Serial.begin(115200);
   Wire.begin(21, 22);
@@ -494,7 +877,7 @@ void setup() {
   doorServo.attach(SERVO_PIN, 500, 2400);
   doorServo.write(0);
 
-  // IO
+  // IO Pins
   pinMode(FLAME_SENSOR, INPUT);
   pinMode(GAS_SENSOR, INPUT);
   pinMode(RELAY_FAN, OUTPUT);
@@ -502,12 +885,14 @@ void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
   pinMode(LED_ALARM, OUTPUT);
   pinMode(LIGHT_LIV, OUTPUT);
+  pinMode(LDR_SENSOR, INPUT);
+  pinMode(LIGHT_OUT, OUTPUT);
+  
+  // Initialize outputs
   digitalWrite(RELAY_FAN, HIGH);
   digitalWrite(RELAY_PUMP, HIGH);
   digitalWrite(BUZZER_PIN, LOW);
   digitalWrite(LED_ALARM, LOW);
-  pinMode(LDR_SENSOR, INPUT);
-  pinMode(LIGHT_OUT, OUTPUT);
   digitalWrite(LIGHT_OUT, LOW);
   digitalWrite(LIGHT_LIV, LOW);
 
@@ -520,25 +905,27 @@ void setup() {
     Serial.println("❌ Không tìm thấy PCF8574!");
     while (1);
   }
-  for (int i = 0; i < 7; i++) pcf.write(i, HIGH);  // input pull-up
+  for (int i = 0; i < 8; i++) pcf.write(i, HIGH);
 
   // Giàn phơi
   pinMode(RAIN_SENSOR, INPUT);
   dryServo.setPeriodHertz(50);
   dryServo.attach(DRY_SERVO_PIN, 500, 2400);
-  dryServo.write(0);  // mặc định thu vào
+  dryServo.write(0);
 
-  // Khởi tạo Bluetooth
+  // Bluetooth
   if (!SerialBT.begin("ESP32_SMARTHOME")) {
     Serial.println("❌ Bluetooth không khởi động được!");
   } else {
-    Serial.println("✅ Bluetooth sẵn sàng, tên: ESP32_SMARTHOME");
+    Serial.println("✅ Bluetooth sẵn sàng: ESP32_SMARTHOME");
   }
 
-  // ====== KẾT NỐI WIFI ======
+  // Load door access credentials (New)
+  loadCredentials();
+
+  // WiFi
   lcd02.clear();
   lcd02.print("Connecting WiFi");
-
   WiFi.begin(ssid, pass);
   Serial.print("Connecting to WiFi");
   int retry = 0;
@@ -547,6 +934,7 @@ void setup() {
     Serial.print(".");
     retry++;
   }
+  
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println("\n✅ WiFi connected!");
     Serial.print("IP: ");
@@ -560,16 +948,17 @@ void setup() {
     lcd02.print("WiFi: Fail");
   }
 
-  // ====== KẾT NỐI MQTT ======
+  // MQTT
   mqtt.setServer(mqtt_server, mqtt_port);
   mqtt.setCallback(mqttCallback);
-  mqtt.setBufferSize(512);
+  mqtt.setBufferSize(1024);
 
   delay(2000);
-  Serial.println("Hệ thống sẵn sàng!");
+  Serial.println("🏠 Hệ thống sẵn sàng! (Enhanced with Door Access)");
 }
 
-// ================== Loop ==================
+
+// ================== Main Loop (Enhanced) ==================
 void loop() {
   // MQTT connection
   if (wifiConnected) {
@@ -579,41 +968,53 @@ void loop() {
     mqtt.loop();
   }
 
-  // -------- PHẦN 1: BÁO CHÁY / GAS --------
+  // Door Alarm Mode (blocks input)
+  if (doorAlarmActive) {
+    digitalWrite(LED_ALARM, (millis() / 500) % 2);
+    
+    static unsigned long lastAlarmBeep = 0;
+    if (millis() - lastAlarmBeep > 2000) {
+      lastAlarmBeep = millis();
+      buzzerBeep(1, 500, 0);
+    }
+    
+    // Only allow alarm reset via MQTT or button
+    if (pcf.read(BTN_FIRE) == LOW) {
+      delay(300);
+      resetDoorAlarm();
+    }
+    return;
+  }
 
+  // -------- PHẦN 1: BÁO CHÁY / GAS (Original) --------
   int flameValue = analogRead(FLAME_SENSOR);
   int gasValue = analogRead(GAS_SENSOR);
   int flameThreshold = 500;
-  Serial.print("🔥 Gia tri cam bien lua: ");
-  Serial.println(flameValue);
 
   static unsigned long dangerEndTime = 0;
   static bool dangerActive = false;
 
   if (!alarmMuted && (flameValue < flameThreshold || gasValue > 2000)) {
-    // 🚨 Có cháy hoặc gas
     dangerActive = true;
-    dangerEndTime = millis() + 5000;  // giữ thêm 5s sau khi hết tín hiệu
+    dangerEndTime = millis() + 5000;
 
-    digitalWrite(BUZZER_PIN, HIGH);  // còi hú liên tục
-    digitalWrite(LED_ALARM, HIGH);   // đèn đỏ sáng
+    digitalWrite(BUZZER_PIN, HIGH);
+    digitalWrite(LED_ALARM, HIGH);
 
-    // Quạt, bơm
-    if (flameValue < flameThreshold) {  // cháy
+    if (flameValue < flameThreshold) {
       emergencyMode = true;
       digitalWrite(RELAY_FAN, LOW);
       digitalWrite(RELAY_PUMP, LOW);
       fanState = true;
       pumpState = true;
 
-      // Ngắt toàn bộ đèn
       lightOutAuto = false;
       lightLiv = false;
       digitalWrite(LIGHT_OUT, LOW);
       digitalWrite(LIGHT_LIV, LOW);
       neoPixelOff();
       lcd01.clear();
-      lcd01.print("🔥 LUA! CANH BAO");
+      lcd01.print("LUA! CANH BAO");
 
       if (!fireDoorOpened) {
         openDoorSmooth();
@@ -621,31 +1022,28 @@ void loop() {
       }
 
       if (!fireAlertSent) {
-        // Gửi cảnh báo qua MQTT
         StaticJsonDocument<200> doc;
         doc["type"] = "fire";
         doc["level"] = "CRITICAL";
-        doc["message"] = "🔥 CẢNH BÁO CHÁY! Phát hiện lửa!";
+        doc["message"] = "CANH BAO CHAY! Phat hien lua!";
         doc["value"] = flameValue;
         publishJson("home/alert", doc);
         fireAlertSent = true;
       }
-      
       publishAllStates();
-    } else if (gasValue > 2000) {  // gas
+    } else if (gasValue > 2000) {
       digitalWrite(RELAY_FAN, LOW);
       digitalWrite(RELAY_PUMP, HIGH);
       fanState = true;
       pumpState = false;
       
-      // Ngắt toàn bộ đèn
       lightOutAuto = false;
       lightLiv = false;
       digitalWrite(LIGHT_OUT, LOW);
       digitalWrite(LIGHT_LIV, LOW);
       neoPixelOff();
       lcd01.clear();
-      lcd01.print("⚠️ GAS! CANH BAO");
+      lcd01.print("GAS! CANH BAO");
 
       if (!fireDoorOpened) {
         openDoorSmooth();
@@ -653,29 +1051,22 @@ void loop() {
       }
 
       if (!gasAlertSent) {
-        // Gửi cảnh báo qua MQTT
         StaticJsonDocument<200> doc;
         doc["type"] = "gas";
         doc["level"] = "CRITICAL";
-        doc["message"] = "⚠️ CẢNH BÁO GAS! Nồng độ vượt ngưỡng!";
+        doc["message"] = "CANH BAO GAS! Nong do vuot nguong!";
         doc["value"] = gasValue;
         publishJson("home/alert", doc);
         gasAlertSent = true;
       }
-      
       publishAllStates();
     }
-
   } else if (!alarmMuted) {
-    // ❓ Không còn tín hiệu cháy/gas
     if (dangerActive) {
       if (millis() < dangerEndTime) {
-        // ⏳ Trong 5s giữ còi + đèn sáng, cửa vẫn mở
         digitalWrite(BUZZER_PIN, HIGH);
         digitalWrite(LED_ALARM, HIGH);
-
       } else {
-        // ✅ Sau 5s -> tắt còi, đèn, đóng cửa
         dangerActive = false;
         emergencyMode = false;
         digitalWrite(BUZZER_PIN, LOW);
@@ -694,17 +1085,14 @@ void loop() {
 
         fireAlertSent = false;
         gasAlertSent = false;
-        
         publishAllStates();
       }
     }
   }
 
-  // -------- PHẦN 2: NÚT PCF8574 --------
-
-  // ======= Nút 0: CỬA =======
+  // -------- PHẦN 2: NÚT PCF8574 (Original) --------
   if (pcf.read(BTN_DOOR) == LOW) {
-    buzzerBeep(1, 100, 0);  // 🔔 kêu 1 tít khi nhấn
+    buzzerBeep(1, 100, 0);
     if (fireDoorOpened) {
       closeDoorSmooth();
       fireDoorOpened = false;
@@ -717,75 +1105,63 @@ void loop() {
       lcd02.print("Cua: MO");
     }
     publishDoorState();
+    publishDoorAccessLog("access_granted", "BUTTON", "physical_button");
+    failedAttempts = 0;
     delay(300);
   }
 
-  // ======= Nút 1: QUẠT =======
   if (pcf.read(BTN_FAN) == LOW) {
     buzzerBeep(1, 100, 0);
     fanState = !fanState;
     digitalWrite(RELAY_FAN, fanState ? LOW : HIGH);
-    Serial.println(fanState ? "Quạt ON" : "Quạt OFF");
     lcd02.clear();
     lcd02.print(fanState ? "Quat: ON" : "Quat: OFF");
     publishFanState();
     delay(300);
   }
 
-  // ======= Nút 2: BƠM =======
   if (pcf.read(BTN_PUMP) == LOW) {
     buzzerBeep(1, 100, 0);
     pumpState = !pumpState;
     digitalWrite(RELAY_PUMP, pumpState ? LOW : HIGH);
-    Serial.println(pumpState ? "Bơm ON" : "Bơm OFF");
     lcd02.clear();
     lcd02.print(pumpState ? "Bom: ON" : "Bom: OFF");
     publishPumpState();
     delay(300);
   }
 
-  // ======= Nút 3: BẬT / TẮT TOÀN BỘ ĐÈN =======
   static bool allLightsOn = false;
   if (pcf.read(BTN_LIGHT) == LOW) {
     buzzerBeep(1, 100, 0);
     allLightsOn = !allLightsOn;
-
     if (allLightsOn) {
       lightOutAuto = true;
       lightLiv = true;
-      digitalWrite(LIGHT_LIV, HIGH);  // Bật đèn khách
-      setBedColor(7);  // Đèn ngủ trắng
+      digitalWrite(LIGHT_LIV, HIGH);
+      setBedColor(7);
       lcd02.clear();
       lcd02.print("Tat ca den: ON");
-      Serial.println("💡 Bật tất cả đèn");
     } else {
       lightOutAuto = false;
       lightLiv = false;
-      digitalWrite(LIGHT_LIV, LOW);  // Tắt đèn khách
-      setBedColor(0);  // Tắt đèn ngủ
+      digitalWrite(LIGHT_LIV, LOW);
+      setBedColor(0);
       lcd02.clear();
       lcd02.print("Tat ca den: OFF");
-      Serial.println("💡 Tắt tất cả đèn");
     }
     publishLightState();
     delay(300);
   }
 
-  // ======= Nút 4: ĐÈN NGOÀI =======
   if (pcf.read(BTN_L_OUT) == LOW) {
     buzzerBeep(1, 100, 0);
-
     if (lightOutAuto) {
-      // Đang AUTO -> tắt auto + tắt đèn
       lightOutAuto = false;
-      digitalWrite(LIGHT_OUT, LOW);  // tắt đèn
-      Serial.println("Đèn ngoài: MANUAL OFF");
+      digitalWrite(LIGHT_OUT, LOW);
       lcd02.clear();
       lcd02.print("Den ngoai: OFF");
     } else {
-      // Đang OFF -> bật lại AUTO
       lightOutAuto = true;
-      Serial.println("Đèn ngoài: AUTO");
       lcd02.clear();
       lcd02.print("Den ngoai: AUTO");
     }
@@ -793,59 +1169,47 @@ void loop() {
     delay(300);
   }
 
-  // ======= Nút 5: ĐÈN KHÁCH =======
   if (pcf.read(BTN_L_LIV) == LOW) {
     buzzerBeep(1, 100, 0);
     lightLiv = !lightLiv;
     digitalWrite(LIGHT_LIV, lightLiv ? HIGH : LOW);
-    Serial.println(lightLiv ? "Đèn khách ON" : "Đèn khách OFF");
     lcd02.clear();
     lcd02.print(lightLiv ? "Den khach: ON" : "Den khach: OFF");
     publishLightState();
     delay(300);
   }
 
-  // ======= Nút 6: ĐÈN NGỦ (CHUYỂN MÀU) =======
   if (pcf.read(BTN_L_BED) == LOW) {
     buzzerBeep(1, 100, 0);
     bedColorIndex++;
     if (bedColorIndex > 7) bedColorIndex = 0;
     setBedColor(bedColorIndex);
-
     lcd02.clear();
     if (bedColorIndex == 0) {
       lcd02.print("Den ngu: OFF");
-      Serial.println("Đèn ngủ OFF");
     } else {
       lcd02.print("Den ngu: Mau ");
       lcd02.print(bedColorIndex);
-      Serial.print("Đèn ngủ màu ");
-      Serial.println(bedColorIndex);
     }
     publishLightState();
     delay(300);
   }
 
-  // ======= Nút 7: CHẾ ĐỘ CẢNH BÁO KHẨN =======
   if (pcf.read(BTN_FIRE) == LOW) {
     buzzerBeep(1, 100, 0);
     emergencyMode = !emergencyMode;
 
     if (emergencyMode) {
-      // 🚨 Bật cảnh báo
       digitalWrite(BUZZER_PIN, HIGH);
       digitalWrite(LED_ALARM, HIGH);
       digitalWrite(RELAY_FAN, LOW);
       digitalWrite(RELAY_PUMP, LOW);
       fanState = true;
       pumpState = true;
-
       if (!fireDoorOpened) {
         openDoorSmooth();
         fireDoorOpened = true;
       }
-
-      // Ngắt toàn bộ đèn
       lightOutAuto = false;
       digitalWrite(LIGHT_OUT, LOW);
       lightLiv = false;
@@ -853,24 +1217,19 @@ void loop() {
       setBedColor(0);
       lcd02.clear();
       lcd02.print("CANH BAO: ON");
-      Serial.println("🚨 CẢNH BÁO KÍCH HOẠT");
     } else {
-      // 🔕 Tắt cảnh báo
       digitalWrite(BUZZER_PIN, LOW);
       digitalWrite(LED_ALARM, LOW);
       digitalWrite(RELAY_FAN, HIGH);
       digitalWrite(RELAY_PUMP, HIGH);
       fanState = false;
       pumpState = false;
-
       if (fireDoorOpened) {
         closeDoorSmooth();
         fireDoorOpened = false;
       }
-
       lcd02.clear();
       lcd02.print("CANH BAO: OFF");
-      Serial.println("✅ CẢNH BÁO TẮT");
       lcd01.clear();
       lcd01.print("Nhap mat khau:");
     }
@@ -878,46 +1237,200 @@ void loop() {
     delay(300);
   }
 
-  // -------- PHẦN 4: HỆ THỐNG CỬA (RFID + Keypad) --------
-  if (mfrc522.PICC_IsNewCardPresent() && mfrc522.PICC_ReadCardSerial()) {
-    bool valid = true;
-    if (mfrc522.uid.size == 4) {
-      for (byte i = 0; i < 4; i++) {
-        if (mfrc522.uid.uidByte[i] != validUID[i]) {
-          valid = false;
-          break;
-        }
-      }
-    } else valid = false;
 
-    if (valid) {
-      buzzerBeep(2, 100, 100);  // ✅ đúng -> 2 tít ngắn
-      openAndCloseDoorSmooth();
-    } else {
-      buzzerBeep(1, 1000, 0);  // ❌ sai -> 1 tiếng dài
+  // -------- PHẦN 4: HỆ THỐNG CỬA (Enhanced RFID + Keypad) --------
+  
+  // ========== RFID Enrollment Mode ==========
+  if (enrollmentMode) {
+    // Check enrollment timeout
+    if (millis() - enrollmentStartTime > ENROLLMENT_TIMEOUT_MS) {
+      enrollmentMode = false;
+      enrollmentUsername = "";
       lcd01.clear();
-      lcd01.print("The sai!");
+      lcd01.print("Het thoi gian!");
       delay(2000);
       lcd01.clear();
       lcd01.print("Nhap mat khau:");
+      Serial.println("⏰ Enrollment timeout");
+      return;
     }
-    mfrc522.PICC_HaltA();
-    mfrc522.PCD_StopCrypto1();
+    
+    // Blink LED to indicate enrollment mode
+    digitalWrite(LED_ALARM, (millis() / 300) % 2);
+    
+    // Scan for RFID card
+    if (mfrc522.PICC_IsNewCardPresent() && mfrc522.PICC_ReadCardSerial()) {
+      // Get UID as string
+      String scannedUid = "";
+      for (byte i = 0; i < mfrc522.uid.size; i++) {
+        scannedUid += String(mfrc522.uid.uidByte[i], HEX);
+      }
+      scannedUid.toUpperCase();
+      
+      Serial.printf("📝 Enrollment scan: %s\n", scannedUid.c_str());
+      
+      lcd01.clear();
+      lcd01.print("Dang xu ly...");
+      
+      // Publish scanned UID to server for processing
+      if (mqtt.connected()) {
+        StaticJsonDocument<128> doc;
+        doc["uid"] = scannedUid;
+        doc["username"] = enrollmentUsername;
+        doc["timestamp"] = millis();
+        
+        char buffer[128];
+        serializeJson(doc, buffer);
+        mqtt.publish(TOPIC_DOOR_ENROLLMENT_SCAN, buffer);
+        Serial.println("📤 Enrollment scan sent to server");
+      }
+      
+      buzzerBeep(1, 200, 0);
+      mfrc522.PICC_HaltA();
+      mfrc522.PCD_StopCrypto1();
+    }
+    
+    // Allow cancel via keypad '*'
+    char key = keypad.getKey();
+    if (key == '*') {
+      enrollmentMode = false;
+      enrollmentUsername = "";
+      digitalWrite(LED_ALARM, LOW);
+      lcd01.clear();
+      lcd01.print("Huy dang ky");
+      delay(1000);
+      lcd01.clear();
+      lcd01.print("Nhap mat khau:");
+      buzzerBeep(1, 500, 0);
+      Serial.println("❌ Enrollment cancelled by user");
+    }
+    
+    return; // Skip normal door handling during enrollment
+  }
+  
+  digitalWrite(LED_ALARM, LOW); // Ensure LED is off when not in enrollment
+  
+  // Enhanced RFID Reading with Hash Authentication
+  if (!rfidValidated) {
+    if (mfrc522.PICC_IsNewCardPresent() && mfrc522.PICC_ReadCardSerial()) {
+      // Get UID as string
+      currentRfidUid = "";
+      for (byte i = 0; i < mfrc522.uid.size; i++) {
+        currentRfidUid += String(mfrc522.uid.uidByte[i], HEX);
+      }
+      currentRfidUid.toUpperCase();
+      
+      Serial.printf("🏷️ RFID scanned: %s\n", currentRfidUid.c_str());
+      
+      // Try hash-based validation first (MQTT whitelist)
+      bool validHash = validateRfidHash(currentRfidUid);
+      
+      // Then try legacy validation (original SmartHome)
+      bool validLegacy = false;
+      if (mfrc522.uid.size == 4) {
+        validLegacy = true;
+        for (byte i = 0; i < 4; i++) {
+          if (mfrc522.uid.uidByte[i] != validUID[i]) {
+            validLegacy = false;
+            break;
+          }
+        }
+      }
+      
+      if (validHash) {
+        // Hash-based RFID valid - prompt for PIN
+        rfidValidated = true;
+        rfidTimeout = millis();
+        Serial.println("✅ RFID valid (hash) - Enter PIN:");
+        lcd01.clear();
+        lcd01.print("Nhap PIN:");
+        buzzerBeep(1, 100, 0);
+      } else if (validLegacy) {
+        // Legacy RFID valid - direct access
+        buzzerBeep(2, 100, 100);
+        openAndCloseDoorSmooth();
+        publishDoorAccessLog("access_granted", currentRfidUid, "rfid_legacy");
+        failedAttempts = 0;
+      } else {
+        // Invalid RFID
+        handleFailedDoorAttempt("invalid_rfid", currentRfidUid);
+        lcd01.clear();
+        lcd01.print("The sai!");
+        delay(2000);
+        lcd01.clear();
+        lcd01.print("Nhap mat khau:");
+      }
+      
+      mfrc522.PICC_HaltA();
+      mfrc522.PCD_StopCrypto1();
+    }
+  }
+  
+  // Enhanced PIN Entry for Hash-based RFID
+  if (rfidValidated) {
+    // Check timeout
+    if (millis() - rfidTimeout > RFID_TIMEOUT_MS) {
+      Serial.println("⏰ PIN entry timeout");
+      handleFailedDoorAttempt("pin_timeout", currentRfidUid);
+      lcd01.clear();
+      lcd01.print("Nhap mat khau:");
+      return;
+    }
+    
+    // Read keypad for PIN entry
+    char key = keypad.getKey();
+    if (key) {
+      buzzerBeep(1, 50, 0);
+      
+      if (key == '#') {
+        if (inputPin.length() == PIN_LENGTH) {
+          if (validatePinHash(inputPin)) {
+            unlockDoorEnhanced();
+          } else {
+            handleFailedDoorAttempt("invalid_pin", currentRfidUid);
+            lcd01.clear();
+            lcd01.print("Nhap mat khau:");
+          }
+        } else {
+          Serial.println("❌ PIN must be 4 digits");
+          handleFailedDoorAttempt("invalid_pin_length", currentRfidUid);
+          lcd01.clear();
+          lcd01.print("Nhap mat khau:");
+        }
+      } else if (key == '*') {
+        inputPin = "";
+        lcd01.setCursor(0, 1);
+        lcd01.print("                ");
+        Serial.println("🔄 PIN cleared");
+      } else if (key >= '0' && key <= '9') {
+        if (inputPin.length() < PIN_LENGTH) {
+          inputPin += key;
+          lcd01.setCursor(0, 1);
+          for (int i = 0; i < inputPin.length(); i++) lcd01.print("*");
+        }
+      }
+    }
+    return; // Skip legacy keypad handling when in PIN entry mode
   }
 
-  // Keypad
+  // Original Keypad Handling (Legacy)
   char key = keypad.getKey();
   if (key) {
-    buzzerBeep(1, 100, 0);  // 🔘 mỗi lần nhấn phím -> kêu 1 tít ngắn
+    buzzerBeep(1, 100, 0);
 
     if (!changePassMode) {
-      // ======== CHẾ ĐỘ BÌNH THƯỜNG ========
       if (key == '#') {
-        if (inputPass == passwordSet) {
-          buzzerBeep(2, 100, 100);  // ✅ đúng -> 2 tít
+        // Try hash-based PIN first, then legacy
+        bool validHash = validatePinHash(inputPass);
+        bool validLegacy = (inputPass == passwordSet);
+        
+        if (validHash || validLegacy) {
+          buzzerBeep(2, 100, 100);
           openAndCloseDoorSmooth();
+          publishDoorAccessLog("access_granted", "KEYPAD", validHash ? "pin_hash" : "pin_legacy");
+          failedAttempts = 0;
         } else {
-          buzzerBeep(1, 1000, 0);  // ❌ sai -> 1 dài
+          handleFailedDoorAttempt("invalid_pin", "KEYPAD");
           lcd01.clear();
           lcd01.print("Sai mat khau!");
           delay(2000);
@@ -930,7 +1443,6 @@ void loop() {
         lcd01.clear();
         lcd01.print("Nhap mat khau:");
       } else if (key == 'A') {
-        // Bắt đầu đổi mật khẩu
         changePassMode = true;
         changeStep = 1;
         inputPass = "";
@@ -942,10 +1454,9 @@ void loop() {
         lcd01.print(inputPass);
       }
     } else {
-      // ======== CHẾ ĐỘ ĐỔI MẬT KHẨU ========
+      // Change password mode (Original)
       if (key == '#') {
         if (changeStep == 1) {
-          // kiểm tra mật khẩu cũ
           if (inputPass == passwordSet) {
             lcd01.clear();
             lcd01.print("Nhap MK moi:");
@@ -963,8 +1474,11 @@ void loop() {
             inputPass = "";
           }
         } else if (changeStep == 2) {
-          // lưu mật khẩu mới
           passwordSet = inputPass;
+          // Also update hash-based PIN
+          sha256Hash(inputPass.c_str(), storedPinHash);
+          saveCredentials();
+          
           lcd01.clear();
           lcd01.print("MK da doi!");
           buzzerBeep(2, 200, 200);
@@ -988,84 +1502,71 @@ void loop() {
     }
   }
 
-  // -------- PHẦN 5: GIÀN PHƠI TỰ ĐỘNG (ngược lại, quay mượt) --------
+
+  // -------- PHẦN 5: GIÀN PHƠI TỰ ĐỘNG (Original) --------
   int rainState = digitalRead(RAIN_SENSOR);
-  if (rainState == LOW) {  // có mưa
+  if (rainState == LOW) {
     if (!dryingOut) {
       Serial.println("🌧 Có mưa -> Thu giàn phơi");
-      moveServoSmooth(dryServo, 0, 90, 20);  // từ 0 -> 90 độ, mỗi bước 20ms
+      moveServoSmooth(dryServo, 0, 90, 20);
       dryingOut = true;
       lcd02.clear();
-      lcd02.print("Mua: Thu Gian Phoi");
+      lcd02.print("Mua: Thu Gian");
     }
-  } else {  // không mưa
+  } else {
     if (dryingOut) {
       Serial.println("☀️ Trời khô -> Đưa giàn phơi ra");
-      moveServoSmooth(dryServo, 90, 0, 20);  // từ 90 -> 0 độ
+      moveServoSmooth(dryServo, 90, 0, 20);
       dryingOut = false;
       lcd02.clear();
       lcd02.print("Nang Phoi Do");
     }
   }
 
-  // -------- AUTO ĐÈN NGOÀI --------
+  // -------- AUTO ĐÈN NGOÀI (Original) --------
   if (lightOutAuto) {
     int lightState = digitalRead(LDR_SENSOR);
-    if (lightState == LOW) {          //sáng
-      digitalWrite(LIGHT_OUT, LOW);   //off
-    } else {                          // tối
-      digitalWrite(LIGHT_OUT, HIGH);  // on
+    if (lightState == LOW) {
+      digitalWrite(LIGHT_OUT, LOW);
+    } else {
+      digitalWrite(LIGHT_OUT, HIGH);
     }
   }
 
-  //---- GỬI DỮ LIỆU CẢM BIẾN QUA MQTT ----
+  // ---- GỬI DỮ LIỆU CẢM BIẾN QUA MQTT (Original) ----
   if (millis() - lastMqttPublish > MQTT_PUBLISH_INTERVAL) {
     lastMqttPublish = millis();
 
-    int gasValue = analogRead(GAS_SENSOR);
-    int flameValue = analogRead(FLAME_SENSOR);
-    int lightValue = !digitalRead(LDR_SENSOR);  // đảo ngược: 1 = sáng, 0 = tối
-    int rainValue = !digitalRead(RAIN_SENSOR);  // đảo ngược: 1 = mưa, 0 = khô
+    int gasVal = analogRead(GAS_SENSOR);
+    int flameVal = analogRead(FLAME_SENSOR);
+    int lightValue = !digitalRead(LDR_SENSOR);
+    int rainValue = !digitalRead(RAIN_SENSOR);
 
     if (mqtt.connected()) {
       StaticJsonDocument<128> doc;
       
-      // Gas sensor
       doc.clear();
-      doc["level"] = gasValue;
+      doc["level"] = gasVal;
       doc["threshold"] = 2000;
       publishJson(TOPIC_SENSOR_GAS, doc);
 
-      // Fire sensor
       doc.clear();
-      doc["detected"] = (flameValue < 500);
-      doc["value"] = flameValue;
+      doc["detected"] = (flameVal < 500);
+      doc["value"] = flameVal;
       doc["location"] = "main_room";
       publishJson(TOPIC_SENSOR_FIRE, doc);
 
-      // Light sensor
       doc.clear();
       doc["bright"] = (lightValue == 1);
       publishJson(TOPIC_SENSOR_LIGHT, doc);
 
-      // Rain sensor
       doc.clear();
       doc["raining"] = (rainValue == 1);
       publishJson(TOPIC_SENSOR_RAIN, doc);
     }
-
-    // Ghi log ra Serial để debug
-    Serial.print("🌫 Gas: ");
-    Serial.print(gasValue);
-    Serial.print(" | 🔥 Lua: ");
-    Serial.print(flameValue);
-    Serial.print(" | ☀️ Anh sang: ");
-    Serial.print(lightValue ? "Sang" : "Toi");
-    Serial.print(" | 🌧 Mua: ");
-    Serial.println(rainValue ? "Mua" : "Kho");
   }
 
-  // ---- HEARTBEAT ----
+  // ---- HEARTBEAT (Original) ----
   if (millis() - lastHeartbeat > HEARTBEAT_INTERVAL) {
     lastHeartbeat = millis();
     if (mqtt.connected()) {
@@ -1076,7 +1577,14 @@ void loop() {
     }
   }
 
-  // -------- BLUETOOTH COMMAND HANDLER --------
+  // ---- DOOR STATUS (New) ----
+  if (millis() - lastDoorStatus > DOOR_STATUS_INTERVAL) {
+    lastDoorStatus = millis();
+    publishDoorStatusEnhanced();
+  }
+
+
+  // -------- BLUETOOTH COMMAND HANDLER (Original) --------
   if (SerialBT.available()) {
     String cmd = SerialBT.readStringUntil('\n');
     cmd.trim();
@@ -1108,6 +1616,7 @@ void loop() {
       lcd02.clear();
       lcd02.print("Cua: MO");
       publishDoorState();
+      publishDoorAccessLog("access_granted", "BT", "bluetooth");
     } else if (cmd.equalsIgnoreCase("CLOSE DOOR")) {
       closeDoorSmooth();
       fireDoorOpened = false;

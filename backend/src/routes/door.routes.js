@@ -190,13 +190,13 @@ router.post('/rfid/report-lost', authenticate, async (req, res) => {
     await alertService.createAlert({
       type: 'door',
       level: 'WARNING',
-      message: `🚨 Thẻ RFID của ${req.user.username} đã được báo mất và vô hiệu hóa`
+      message: `Thẻ RFID của ${req.user.username} đã được báo mất và vô hiệu hóa`
     });
     
     // Send push notification
     const pushService = require('../services/push.service');
     await pushService.sendToAll(
-      '🚨 Thẻ RFID bị mất',
+      'Thẻ RFID bị mất',
       `${req.user.username} đã báo mất thẻ RFID. Thẻ đã bị vô hiệu hóa.`
     );
     

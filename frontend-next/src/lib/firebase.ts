@@ -1,58 +1,96 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { getMessaging, getToken, onMessage, Messaging } from 'firebase/messaging';
-import { api } from './api';
+import { toast } from 'sonner';
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
   authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
   projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
+  storageBucket: `${process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID}.firebasestorage.app`,
   messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
+  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID
 };
+
+// Initialize Firebase
+const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
 
 let messaging: Messaging | null = null;
 
-export async function initializeFCM(): Promise<string | null> {
-  if (typeof window === 'undefined') return null;
-  if (!firebaseConfig.apiKey) {
-    console.log('Firebase not configured');
-    return null;
-  }
-
+// Only initialize messaging on client side
+if (typeof window !== 'undefined') {
   try {
-    const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
     messaging = getMessaging(app);
+  } catch (error) {
+    console.error('Firebase messaging not supported:', error);
+  }
+}
 
+// Register token with backend
+async function registerTokenWithBackend(token: string) {
+  try {
+    const authToken = localStorage.getItem('token');
+    if (!authToken) return;
+
+    await fetch(`${process.env.NEXT_PUBLIC_API_URL}/push/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${authToken}`
+      },
+      body: JSON.stringify({ token, platform: 'web' })
+    });
+    console.log('✅ FCM token registered with backend');
+  } catch (error) {
+    console.error('Failed to register token:', error);
+  }
+}
+
+export async function initializeFCM() {
+  if (typeof window === 'undefined' || !messaging) return;
+  
+  try {
+    // Register service worker
+    if ('serviceWorker' in navigator) {
+      await navigator.serviceWorker.register('/firebase-messaging-sw.js');
+    }
+
+    // Request permission
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') {
       console.log('Notification permission denied');
-      return null;
+      return;
     }
 
+    // Get FCM token
     const token = await getToken(messaging, {
-      vapidKey: process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY,
+      vapidKey: process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY
     });
-
+    
     if (token) {
-      await api.registerPushToken(token, 'web');
-      console.log('FCM token registered');
+      console.log('FCM Token:', token);
+      await registerTokenWithBackend(token);
+    }
 
-      onMessage(messaging, (payload) => {
-        console.log('FCM message:', payload);
-        if (payload.notification) {
-          new Notification(payload.notification.title || 'Thông báo', {
-            body: payload.notification.body,
-            icon: '/icon.png',
-          });
-        }
+    // Listen for foreground messages
+    onMessage(messaging, (payload) => {
+      console.log('📩 Foreground message:', payload);
+      
+      // Show toast notification
+      toast(payload.notification?.title || 'Thông báo', {
+        description: payload.notification?.body,
+        duration: 5000,
       });
 
-      return token;
-    }
+      // Play alert sound for critical notifications
+      if (payload.data?.level === 'CRITICAL') {
+        const audio = new Audio('/alert.mp3');
+        audio.play().catch(() => {});
+      }
+    });
 
-    return null;
   } catch (error) {
-    console.error('FCM error:', error);
-    return null;
+    console.error('FCM initialization error:', error);
   }
 }
+
+export { app, messaging };
