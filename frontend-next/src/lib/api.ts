@@ -15,7 +15,7 @@ class ApiClient {
     };
 
     const res = await fetch(`${API_URL}${endpoint}`, { ...options, headers });
-    
+
     if (!res.ok) {
       const error = await res.json().catch(() => ({ error: 'Yêu cầu thất bại' }));
       throw new Error(error.error || 'Yêu cầu thất bại');
@@ -42,6 +42,29 @@ class ApiClient {
   getMe() {
     return this.request<{ id: number; username: string; role: 'ADMIN' | 'USER' }>('/auth/me');
   }
+
+  // ===== Face Authentication =====
+
+  loginWithFace(descriptor: number[]) {
+    return this.request<{
+      token: string;
+      user: { id: number; username: string; role: 'ADMIN' | 'USER' };
+    }>('/auth/face/login', {
+      method: 'POST',
+      body: JSON.stringify({ descriptor }),
+    });
+  }
+
+  enrollFace(descriptor: number[]) {
+    return this.request<{ success: boolean }>(
+      '/auth/face/enroll',
+      {
+        method: 'POST',
+        body: JSON.stringify({ descriptor }),
+      }
+    );
+  }
+
 
   // Alerts
   getAlerts(params?: { page?: number; limit?: number; type?: string }) {

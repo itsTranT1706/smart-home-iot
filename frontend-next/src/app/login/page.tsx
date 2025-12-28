@@ -6,6 +6,7 @@ import { Home, Eye, EyeOff } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { cn } from '@/lib/utils';
+import { FaceLoginButton } from '@/components/auth/FaceLoginButton';
 
 export default function LoginPage() {
   const [isRegister, setIsRegister] = useState(false);
@@ -87,6 +88,27 @@ export default function LoginPage() {
 
           {/* Form */}
           <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="mt-6 space-y-3">
+              <div className="relative">
+                <div className="absolute inset-0 flex items-center">
+                  <span className="w-full border-t" />
+                </div>
+                <div className="relative flex justify-center text-xs uppercase">
+                  <span className="bg-card px-2 text-muted-foreground">
+                    Hoặc
+                  </span>
+                </div>
+              </div>
+
+              <FaceLoginButton
+                onSuccess={() => {
+                  // DEMO: login giả lập
+                  login('face-user', 'face-auth');
+                  router.push('/');
+                }}
+              />
+            </div>
+
             <div>
               <label htmlFor="username" className="mb-1.5 block text-sm font-medium">
                 Tên đăng nhập
